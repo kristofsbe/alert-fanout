@@ -69,7 +69,11 @@ const arbReceipts = fc
     fc
       .array(fc.constantFrom(...pool), { maxLength: 12 })
       .map((order) =>
-        order.map((r): ReceiptInput => ({ ...r, sequence: r.status === "sent" ? 1 : 2 })),
+        order.map(({ receiptId, status }): ReceiptInput =>
+          status === "sent"
+            ? { receiptId, status, sequence: 1 }
+            : { receiptId, status, sequence: 2 },
+        ),
       ),
   );
 

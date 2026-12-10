@@ -61,7 +61,7 @@ describe("nextAttempt: the design table", () => {
     expect(next(sending(1), result(1, "ambiguous"), keyed)).toEqual(queued(2, true));
   });
 
-  it("sending(n) -> failed(n) on 400/409, or on 429/503 with no attempts left", () => {
+  it("sending(n) -> failed(n) on 400, or on 429/503 with no attempts left", () => {
     expect(next(sending(1), result(1, "definite_reject"), keyed)).toEqual({
       status: "failed",
       attemptNo: 1,
@@ -71,6 +71,17 @@ describe("nextAttempt: the design table", () => {
       status: "failed",
       attemptNo: 3,
       reason: "attempts_exhausted",
+    });
+  });
+
+  it("409 key_conflict: unknown in both modes, never retried", () => {
+    expect(next(sending(1), result(1, "key_conflict"), keyed)).toEqual({
+      status: "unknown",
+      attemptNo: 1,
+    });
+    expect(next(sending(1), result(1, "key_conflict"), { ...keyed, hasOutcome: true })).toEqual({
+      status: "accepted",
+      attemptNo: 1,
     });
   });
 
@@ -193,6 +204,7 @@ const arbEvent = (n: number): fc.Arbitrary<AttemptEvent> => {
         "accepted",
         "definite_reject",
         "retryable",
+        "key_conflict",
         "ambiguous",
       ),
     }),
@@ -251,13 +263,15 @@ describe("nextAttempt: properties", () => {
     );
   });
 
-  it("unkeyed: an ambiguous result or a reaped lease never leads to another send", () => {
+  it("an ambiguous result in unkeyed mode, a reaped lease in unkeyed mode, or a 409 never leads to another send", () => {
     fc.assert(
       fc.property(arbStep, ({ ctx, state, event }) => {
-        fc.pre(ctx.mode === "unkeyed");
         const uncertain =
-          event.type === "lease_expired" ||
-          (event.type === "provider_result" && event.result === "ambiguous");
+          (ctx.mode === "unkeyed" && event.type === "lease_expired") ||
+          (ctx.mode === "unkeyed" &&
+            event.type === "provider_result" &&
+            event.result === "ambiguous") ||
+          (event.type === "provider_result" && event.result === "key_conflict");
         const r = nextAttempt(state, event, ctx);
         return !uncertain || !r.ok || r.value.status === "unknown" || r.value.status === "accepted";
       }),

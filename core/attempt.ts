@@ -95,6 +95,9 @@ export function nextAttempt(
           return ok(retry(n, state.uncertain, ctx));
         case "ambiguous":
           return ok(ctx.mode === "keyed" ? retry(n, true, ctx) : unknownOrAccepted(n, ctx));
+        case "key_conflict":
+          // The key already has an acceptance, maybe for another payload: never retried.
+          return ok(unknownOrAccepted(n, ctx));
         default:
           return assertNever(event.result);
       }

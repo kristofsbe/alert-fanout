@@ -1,31 +1,65 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import { classifyProviderResult, type ProviderResult } from "./provider-result.ts";
+import {
+  classifyProviderResult,
+  type ProviderBody,
+  type ProviderErrorCode,
+  type ProviderResult,
+} from "./provider-result.ts";
 import { fcParams } from "./testing/fc.ts";
 
-const response = (status: number, replayed?: boolean): ProviderResult =>
-  replayed === undefined ? { kind: "response", status } : { kind: "response", status, replayed };
+const res = (status: number, body: ProviderBody): ProviderResult => ({
+  kind: "response",
+  status,
+  body,
+});
+const error = (code: ProviderErrorCode): ProviderBody => ({ kind: "error", error: code });
 
 describe("classifyProviderResult", () => {
   it("follows the contract table", () => {
-    expect(classifyProviderResult(response(202, false))).toBe("accepted");
-    expect(classifyProviderResult(response(200, true))).toBe("accepted");
-    expect(classifyProviderResult(response(400))).toBe("definite_reject");
-    expect(classifyProviderResult(response(409))).toBe("definite_reject");
-    expect(classifyProviderResult(response(429))).toBe("retryable");
-    expect(classifyProviderResult(response(503))).toBe("retryable");
-    expect(classifyProviderResult(response(500))).toBe("ambiguous");
+    expect(classifyProviderResult(res(202, { kind: "accepted", replayed: false }))).toBe(
+      "accepted",
+    );
+    expect(classifyProviderResult(res(200, { kind: "accepted", replayed: true }))).toBe("accepted");
+    expect(classifyProviderResult(res(400, error("invalid_request")))).toBe("definite_reject");
+    expect(classifyProviderResult(res(409, error("key_conflict")))).toBe("key_conflict");
+    expect(classifyProviderResult(res(429, error("rate_limited")))).toBe("retryable");
+    expect(classifyProviderResult(res(503, error("unavailable")))).toBe("retryable");
+    expect(classifyProviderResult(res(500, error("internal")))).toBe("ambiguous");
     expect(classifyProviderResult({ kind: "network_error", error: "timeout" })).toBe("ambiguous");
     expect(classifyProviderResult({ kind: "network_error", error: "reset" })).toBe("ambiguous");
   });
 
-  it("only a 2xx proves acceptance; only a 4xx or 503 proves non-acceptance", () => {
-    const result = fc.oneof(
+  it("treats a status without its contract body as ambiguous", () => {
+    expect(classifyProviderResult(res(503, { kind: "unparseable" }))).toBe("ambiguous");
+    expect(classifyProviderResult(res(202, { kind: "unparseable" }))).toBe("ambiguous");
+    expect(classifyProviderResult(res(429, error("unavailable")))).toBe("ambiguous");
+    expect(classifyProviderResult(res(500, { kind: "accepted", replayed: false }))).toBe(
+      "ambiguous",
+    );
+  });
+
+  it("proves acceptance or non-acceptance only from the exact contract pairs", () => {
+    const body: fc.Arbitrary<ProviderBody> = fc.oneof(
+      fc.record({ kind: fc.constant("accepted" as const), replayed: fc.boolean() }),
       fc.record({
-        kind: fc.constant("response" as const),
-        status: fc.integer({ min: 0, max: 999 }),
-        replayed: fc.boolean(),
+        kind: fc.constant("error" as const),
+        error: fc.constantFrom<ProviderErrorCode>(
+          "invalid_request",
+          "key_conflict",
+          "rate_limited",
+          "unavailable",
+          "internal",
+        ),
       }),
+      fc.constant({ kind: "unparseable" as const }),
+    );
+    const status = fc.oneof(
+      fc.constantFrom(200, 202, 400, 409, 429, 500, 502, 503),
+      fc.integer({ min: 0, max: 999 }),
+    );
+    const result: fc.Arbitrary<ProviderResult> = fc.oneof(
+      fc.record({ kind: fc.constant("response" as const), status, body }),
       fc.record({
         kind: fc.constant("network_error" as const),
         error: fc.constantFrom("timeout" as const, "reset" as const),
@@ -34,13 +68,16 @@ describe("classifyProviderResult", () => {
     fc.assert(
       fc.property(result, (r) => {
         const cls = classifyProviderResult(r);
-        const status = r.kind === "response" ? r.status : null;
-        const is2xx = status !== null && status >= 200 && status <= 299;
-        const notAccepted = status !== null && ((status >= 400 && status <= 499) || status === 503);
-        expect(cls === "accepted").toBe(is2xx);
-        expect(cls === "definite_reject" || cls === "retryable").toBe(notAccepted);
-        expect(cls === "retryable").toBe(status === 429 || status === 503);
-        expect(cls === "ambiguous").toBe(!is2xx && !notAccepted);
+        const pair =
+          r.kind === "response"
+            ? `${r.status} ${r.body.kind === "error" ? r.body.error : r.body.kind}`
+            : "";
+        const is2xxAccepted =
+          r.kind === "response" && r.body.kind === "accepted" && r.status >= 200 && r.status <= 299;
+        expect(cls === "accepted").toBe(is2xxAccepted);
+        expect(cls === "definite_reject").toBe(pair === "400 invalid_request");
+        expect(cls === "retryable").toBe(pair === "429 rate_limited" || pair === "503 unavailable");
+        expect(cls === "key_conflict").toBe(pair === "409 key_conflict");
       }),
       fcParams(10_000),
     );

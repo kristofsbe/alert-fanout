@@ -3,13 +3,10 @@
 export type ReceiptStatus = "sent" | "delivered" | "failed";
 export type OutcomeStatus = ReceiptStatus;
 
-/** The fields of a contract `Receipt` that decide the outcome. */
-export type ReceiptInput = {
-  readonly receiptId: string;
-  readonly status: ReceiptStatus;
-  /** 1 = sent, 2 = terminal. */
-  readonly sequence: number;
-};
+/** The fields of a contract `Receipt` that decide the outcome: `sent` is sequence 1, a terminal 2. */
+export type ReceiptInput =
+  | { readonly receiptId: string; readonly status: "sent"; readonly sequence: 1 }
+  | { readonly receiptId: string; readonly status: "delivered" | "failed"; readonly sequence: 2 };
 
 export type OutcomeState = {
   readonly status: OutcomeStatus | null;

@@ -21,8 +21,10 @@ type Tool = {
   version: string;
   url: string;
   sha256: string;
-  /** Path of the binary inside the tarball. */
+  /** Path of the binary inside the archive. */
   member: string;
+  /** Archive format; tar.gz unless stated. */
+  archive?: "zip";
 };
 
 // linux-x64 only: desk-1 and ubuntu-latest. Checksums cross-checked against the publishers' checksum files.
@@ -44,6 +46,13 @@ const TOOLS = {
     url: "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz",
     sha256: "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43",
     member: "zizmor",
+  },
+  terraform: {
+    version: "1.17.3",
+    url: "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip",
+    sha256: "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510",
+    member: "terraform",
+    archive: "zip",
   },
 } as const satisfies Record<string, Tool>;
 
@@ -70,9 +79,15 @@ export async function toolPath(name: ToolName): Promise<string> {
   }
   const work = mkdtempSync(join(tmpdir(), `af-${name}-`));
   try {
-    const archive = join(work, "archive.tar.gz");
-    writeFileSync(archive, body);
-    execFileSync("tar", ["-xzf", archive, "-C", work, tool.member]);
+    if (tool.archive === "zip") {
+      const archive = join(work, "archive.zip");
+      writeFileSync(archive, body);
+      execFileSync("unzip", ["-q", archive, tool.member, "-d", work]);
+    } else {
+      const archive = join(work, "archive.tar.gz");
+      writeFileSync(archive, body);
+      execFileSync("tar", ["-xzf", archive, "-C", work, tool.member]);
+    }
     mkdirSync(binDir, { recursive: true });
     // Copy next to the target, then rename: an interrupted run never leaves a partial binary.
     copyFileSync(join(work, tool.member), `${target}.part`);

@@ -40,3 +40,9 @@ Short records: decisions (ADRs), spike results, deviations from the plan, and re
 ## D6 · Geometry for targeting (2026-12-11)
 
 - Area and resident locations are stored in EPSG:4326 and compared with `ST_Covers` (planar on lon/lat). Border points are included. At city scale the difference from a projected CRS is far below address precision, and a border fixture stays exact because no reprojection happens.
+
+## D7 · Quint model and the `uncertain` flag (2026-12-11)
+
+- `spec/delivery.qnt` (Quint 0.35) models workers, the reaper, crashes between the provider's answer and recording it, leases that expire under a live worker, and duplicated or reordered receipts. `vp run verify` simulates both modes (20,000 runs, 25 steps, fixed seed) and requires a known-wrong variant (blind resend in unkeyed mode) to break the claim.
+- Model checking is by random simulation, not exhaustive (Apalache needs a JVM; not added).
+- The model found a gap in the first design: in keyed mode an ambiguous attempt followed by 429s until the attempt limit ended as `failed`, although the provider had accepted the first attempt. Fix: a per-delivery `uncertain` flag; with it set, the end state is `unknown`, never `failed`. Invariant `failedIsReal` covers it.

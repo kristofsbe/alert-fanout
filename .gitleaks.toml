@@ -5,4 +5,10 @@ useDefault = true
 
 [[allowlists]]
 description = "Installed or generated, never committed"
-paths = ['''(^|/)node_modules/''', '''(^|/)\.tools/''', '''(^|/)proof/out/''', '''(^|/)\.git/''']
+paths = [
+  '''^\.claude/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)\.tools/''',
+  '''(^|/)proof/out/''',
+  '''(^|/)\.git/''',
+]

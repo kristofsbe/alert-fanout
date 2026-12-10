@@ -78,3 +78,13 @@ Short records: decisions (ADRs), spike results, deviations from the plan, and re
 
 - Public warning systems often use cell broadcast, which reaches every phone in a cell without knowing who it is. This project models the other part: messages to people registered at an address inside the area, on their chosen channels, with per-person delivery status.
 - Consequence: the system knows who was not reached and can list them; it does not reach visitors who are not registered.
+
+## Review round · step 0 (Sol 6.2, 2026-12-11)
+
+Adopted: gate paths cover the gate implementation; proof selection uses both sides of renames and fails on deleted scenarios; the runner fails closed; exact status and body pairs for "no new acceptance"; stricter oracle; receipt schema ties status to sequence; rule 001 is an allowlist; `contracts/` type-checked; cleanup errors fail the run; chaos bounds validated; spike asserts the 202 body.
+Parked:
+
+- gate-change label carries forward on later pushes: the orchestrator reviews gate-change PRs after merge.
+- The gitleaks path allowlist also applies to the history scan: those paths are gitignored and push protection is on.
+- The PR files API caps at 3,000 files: no PR here comes near it.
+- README link to the corrections ledger: part of the README checklist at the end of the lane.

@@ -46,3 +46,35 @@ Short records: decisions (ADRs), spike results, deviations from the plan, and re
 - `spec/delivery.qnt` (Quint 0.35) models workers, the reaper, crashes between the provider's answer and recording it, leases that expire under a live worker, and duplicated or reordered receipts. `vp run verify` simulates both modes (20,000 runs, 25 steps, fixed seed) and requires a known-wrong variant (blind resend in unkeyed mode) to break the claim.
 - Model checking is by random simulation, not exhaustive (Apalache needs a JVM; not added).
 - The model found a gap in the first design: in keyed mode an ambiguous attempt followed by 429s until the attempt limit ended as `failed`, although the provider had accepted the first attempt. Fix: a per-delivery `uncertain` flag; with it set, the end state is `unknown`, never `failed`. Invariant `failedIsReal` covers it.
+
+## ADR 1 · "At most one acceptance per key", not exactly-once (2026-12-11)
+
+- A sender cannot know whether a provider accepted a message when the response is lost (timeout, reset, 500 after acceptance). Exactly-once delivery to a phone is therefore not something this system can promise.
+- What it can promise is stated per provider mode: with a provider that deduplicates an idempotency key, at most one acceptance per delivery key; without one, never a blind resend after an uncertain send, and every such send stays visible as `unknown` until a receipt resolves it.
+- Proof: the Quint model (`spec/`), failpoint kill tests and the fake provider's ledger as oracle.
+
+## ADR 2 · Keyed and unkeyed providers (2026-12-11)
+
+- Many SMS and email APIs accept a client reference but do not deduplicate on it. Treating every provider as keyed would make the claim false for the common case.
+- The mode is per provider and decides the reaction to an uncertain send: keyed retries with the same key; unkeyed stops at `unknown`. The trade-off is explicit: unkeyed mode can leave some residents unconfirmed rather than risk a duplicate.
+
+## ADR 3 · RabbitMQ, not SQS (2026-12-11)
+
+- Quorum queues with publisher confirms, `mandatory` returns, delivery limits and dead-lettering give the outbox a clear "published" point and make redelivery behaviour testable locally with the same broker.
+- Amazon MQ runs RabbitMQ 4.3, so local, CI and the AWS recording use the same broker semantics; the code also runs on-premises.
+- SQS would remove the broker to operate, but its visibility timeout and at-least-once semantics would need the same per-delivery state anyway, and it cannot run locally without an emulator.
+
+## ADR 4 · Valkey for the shared provider quota (2026-12-11)
+
+- Several workers share one provider quota. A token bucket in Valkey (one Lua script per take) gives one atomic counter for all workers; waits happen before the provider call instead of through 429s and requeues.
+- Valkey is Redis-protocol compatible and is ElastiCache's current engine. A PostgreSQL quota row was the alternative; it would put a hot row on the database that already carries the delivery writes.
+
+## ADR 5 · No Lambda, no durable-execution engine (2026-12-11)
+
+- The fan-out is long-running, stateful work with a shared quota; it fits long-lived workers on ECS better than functions with per-invocation limits.
+- Temporal, Restate, DBOS and similar engines would hide exactly the mechanics this repository is meant to show: the outbox, leases, idempotency keys and reconciliation from receipts.
+
+## ADR 6 · Address-based targeting, not cell broadcast (2026-12-11)
+
+- Public warning systems often use cell broadcast, which reaches every phone in a cell without knowing who it is. This project models the other part: messages to people registered at an address inside the area, on their chosen channels, with per-person delivery status.
+- Consequence: the system knows who was not reached and can list them; it does not reach visitors who are not registered.

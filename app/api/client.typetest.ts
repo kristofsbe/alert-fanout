@@ -18,6 +18,6 @@ export async function typedResponse(): Promise<string | undefined> {
   if (res.status !== 202) return undefined;
   const body = await res.json();
   // @ts-expect-error the 202 body has no `error`
-  body.error;
-  return body.alertId;
+  const missing: unknown = body.error;
+  return missing === undefined ? body.alertId : undefined;
 }

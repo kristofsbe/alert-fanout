@@ -8,7 +8,7 @@ Claim: at most one provider acceptance per delivery key (alert, resident, channe
 - Layout: `core/` pure domain (no I/O imports, enforced), `adapters/` DB/broker/Valkey/provider clients, `app/` entry points, `contracts/` Zod schemas at the edge, `proof/` scenarios + runner, `lint/rules/` corrections ledger.
 - Stop when: the same check fails 3 times with no new hypothesis, or the next step needs a credential, a cloud deploy or a new dependency without an ADR.
 - If you were corrected, add an ast-grep rule (with a canary) or a test. Not a sentence here.
-- Gate files (`.github/`, `lint/`, `proof/scenarios/`, thresholds, `vite.config.ts`) change only in PRs labelled `gate-change`.
+- Gate files (`.github/`, `lint/`, `proof/run.ts`, `proof/lib/`, `proof/scenarios/`, `spec/`, `scripts/`, tsconfig, `vite.config.ts`) change only in PRs labelled `gate-change`.
 
 Fast-moving APIs:
 

@@ -1,0 +1,424 @@
+// The fake provider as an oracle: starts `node app/fake-provider/main.ts` for one channel in
+// each mode, with chaos, and a local receipt sink that refuses some first deliveries. Sends a
+// seeded mix of requests (repeats, changed payloads, invalid, concurrent batches), then checks
+// the ledger against what the clients and the sink saw.
+import { createServer, type IncomingMessage } from "node:http";
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+import { hc } from "hono/client";
+import type { FakeProviderApp } from "../../app/fake-provider/app.ts";
+import {
+  Ledger,
+  Receipt,
+  type AttemptResult,
+  type ChaosConfig,
+  type ProviderMode,
+  PROVES_NO_NEW_ACCEPTANCE,
+  SendMessageAccepted,
+  SendMessageError,
+  type SendMessageRequest,
+} from "../../contracts/fake-provider.ts";
+import { killPid, startNode, waitForHttp } from "../lib/process.ts";
+import { defineScenario, type ScenarioContext } from "../lib/scenario.ts";
+
+const CLIENT_TIMEOUT_MS = 500;
+const CHAOS: ChaosConfig = {
+  ratePerSecond: 200,
+  burst: 20,
+  latencyMs: { min: 0, max: 20 },
+  failBeforeAccept: 0.1,
+  failAfterAccept: 0.1,
+  hangAfterAccept: 0.1,
+  hangMs: 1_500,
+  terminalFailed: 0.3,
+  noReceipt: 0.1,
+  duplicateReceipt: 0.3,
+  reorderReceipts: 0.3,
+  receiptDelayMs: { min: 0, max: 200 },
+};
+
+/** What a client saw: a status, or `timeout` (no response before CLIENT_TIMEOUT_MS). */
+type Seen = {
+  key: string;
+  status: number | "timeout";
+  providerMessageId?: string;
+  /** Set when the body parses as SendMessageError. */
+  error?: SendMessageError;
+  /** The body parsed as neither SendMessageAccepted nor SendMessageError. */
+  unparsed?: boolean;
+};
+
+const EXPECTED: Record<AttemptResult, number | "timeout"> = {
+  accepted: 202,
+  replayed: 200,
+  invalid: 400,
+  key_conflict: 409,
+  rate_limited: 429,
+  failed_before_accept: 503,
+  accepted_then_failed: 500,
+  accepted_then_hung: "timeout",
+};
+const ACCEPTING = new Set<AttemptResult>([
+  "accepted",
+  "accepted_then_failed",
+  "accepted_then_hung",
+]);
+
+type SinkPost = { path: string; status: number; body: unknown };
+
+/** node:http receipt sink. Refuses (503) the first delivery of every 4th distinct receipt id. */
+async function startSink(ctx: ScenarioContext) {
+  const posts: SinkPost[] = [];
+  const firstSeen = new Set<string>();
+  const readBody = async (req: IncomingMessage) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  const server = createServer((req, res) => {
+    void readBody(req).then((raw) => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(raw) as unknown;
+      } catch {
+        body = raw;
+      }
+      const id =
+        typeof body === "object" && body !== null && "receiptId" in body
+          ? String(body.receiptId)
+          : "";
+      let status = 204;
+      if (!firstSeen.has(id)) {
+        firstSeen.add(id);
+        if (firstSeen.size % 4 === 0) status = 503;
+      }
+      posts.push({ path: req.url ?? "", status, body });
+      res.writeHead(status).end();
+    });
+  });
+  const port = await ctx.freePort();
+  await new Promise<void>((r) => server.listen(port, "127.0.0.1", r));
+  ctx.onCleanup(
+    () =>
+      new Promise<void>((r) => {
+        server.closeAllConnections();
+        server.close(() => r());
+      }),
+  );
+  return { url: `http://127.0.0.1:${port}`, posts };
+}
+
+function deliveryKey(n: number, mode: ProviderMode): string {
+  return createHash("sha256").update(`proof-alert-${n}:resident-${n}:sms:${mode}`).digest("hex");
+}
+
+type Planned = { key: string; body: SendMessageRequest | string; headerKey: string };
+
+/** Seeded request mix: 60 keys sent 1-3 times, some with a changed body, a few invalid. */
+function plan(ctx: ScenarioContext, mode: ProviderMode): Planned[] {
+  const out: Planned[] = [];
+  for (let n = 0; n < 60; n++) {
+    const key = deliveryKey(n, mode);
+    const repeats = 1 + Math.floor(ctx.rng() * 3);
+    for (let i = 0; i < repeats; i++) {
+      const changed = i > 0 && ctx.rng() < 0.15;
+      out.push({
+        key,
+        headerKey: key,
+        body: {
+          channel: "sms",
+          to: "+32000000000",
+          title: "Test alert",
+          body: changed ? "Changed synthetic body." : "Synthetic test message.",
+          clientReference: key,
+        },
+      });
+    }
+  }
+  const k0 = deliveryKey(0, mode);
+  out.push({ key: k0, headerKey: "not-a-key", body: "{}" });
+  out.push({ key: k0, headerKey: k0, body: '{"channel": ' });
+  out.push({ key: k0, headerKey: k0, body: JSON.stringify({ channel: "fax" }) });
+  // Fisher-Yates with the scenario's PRNG.
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(ctx.rng() * (i + 1));
+    [out[i], out[j]] = [out[j] as Planned, out[i] as Planned];
+  }
+  return out;
+}
+
+async function sendOne(base: string, p: Planned): Promise<Seen> {
+  try {
+    const res = await fetch(`${base}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": p.headerKey },
+      body: typeof p.body === "string" ? p.body : JSON.stringify(p.body),
+      signal: AbortSignal.timeout(CLIENT_TIMEOUT_MS),
+    });
+    const body = (await res.json()) as unknown;
+    if (res.status === 429 && res.headers.get("retry-after") === null) {
+      throw new Error("429 without Retry-After");
+    }
+    const ok = SendMessageAccepted.safeParse(body);
+    if (res.ok && ok.success) {
+      return { key: p.key, status: res.status, providerMessageId: ok.data.providerMessageId };
+    }
+    const err = SendMessageError.safeParse(body);
+    return err.success
+      ? { key: p.key, status: res.status, error: err.data }
+      : { key: p.key, status: res.status, unparsed: true };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      return { key: p.key, status: "timeout" };
+    }
+    throw err;
+  }
+}
+
+function countBy<T>(items: T[], f: (t: T) => string): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const i of items) m.set(f(i), (m.get(f(i)) ?? 0) + 1);
+  return m;
+}
+
+const sameCounts = (a: Map<string, number>, b: Map<string, number>) =>
+  a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
+
+async function runMode(
+  ctx: ScenarioContext,
+  mode: ProviderMode,
+  sink: Awaited<ReturnType<typeof startSink>>,
+) {
+  const tag = `[${mode}]`;
+  const port = await ctx.freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const sinkPath = `/receipts/sms-${mode}`;
+  const proc = startNode(
+    ctx,
+    `fake-provider-${mode}`,
+    resolve(import.meta.dirname, "../../app/fake-provider/main.ts"),
+    {
+      PORT: String(port),
+      CHANNEL: "sms",
+      MODE: mode,
+      SEED: String(ctx.seed),
+      RECEIPT_URL: `${sink.url}${sinkPath}`,
+      CHAOS_JSON: JSON.stringify(CHAOS),
+    },
+  );
+  await ctx.time(`${mode}-startup`, () => waitForHttp(`${base}/v1/health`));
+  const client = hc<FakeProviderApp>(base);
+  const health = await (await client.v1.health.$get()).json();
+  ctx.assert(
+    `${tag} starts from node app/fake-provider/main.ts`,
+    health.mode === mode && health.channel === "sms",
+    { pid: proc.pid, health },
+  );
+
+  await client.v1._control.$post({ json: { receiptsPaused: true } });
+
+  // Send: a first burst over the quota, then concurrent batches of 8.
+  const requests = plan(ctx, mode);
+  const seen: Seen[] = [];
+  await ctx.time(`${mode}-send`, async () => {
+    const batches = [requests.slice(0, 30)];
+    for (let i = 30; i < requests.length; i += 8) batches.push(requests.slice(i, i + 8));
+    for (const b of batches) seen.push(...(await Promise.all(b.map((r) => sendOne(base, r)))));
+  });
+
+  const ledgerRes = await client.v1.ledger.$get();
+  const ledger = Ledger.safeParse(await ledgerRes.json());
+  ctx.assert(`${tag} ledger validates against the contract's Ledger schema`, ledger.success);
+  if (!ledger.success) return;
+  const { attempts, acceptances } = ledger.data;
+  ctx.artifact(`ledger-${mode}-before-flush.json`, JSON.stringify(ledger.data, null, 2));
+
+  const byResult = countBy(attempts, (a) => a.result);
+  ctx.log(`${tag} attempts by result`, Object.fromEntries(byResult));
+  ctx.assert(
+    `${tag} one ledger attempt per request, and every response category was exercised`,
+    attempts.length === requests.length &&
+      ["accepted", "invalid", "rate_limited", "failed_before_accept"].every((r) =>
+        byResult.has(r),
+      ) &&
+      ["accepted_then_failed", "accepted_then_hung"].every((r) => byResult.has(r)) &&
+      (mode === "unkeyed" || byResult.has("replayed")),
+    {
+      requests: requests.length,
+      attempts: attempts.length,
+      byResult: Object.fromEntries(byResult),
+    },
+  );
+
+  const clientCounts = countBy(seen, (s) => String(s.status));
+  const ledgerCounts = countBy(attempts, (a) => String(EXPECTED[a.result]));
+  ctx.assert(
+    `${tag} client-observed statuses equal the ledger's attempt results (timeout = accepted_then_hung)`,
+    sameCounts(clientCounts, ledgerCounts),
+    { client: Object.fromEntries(clientCounts), ledger: Object.fromEntries(ledgerCounts) },
+  );
+
+  // Every error body names its ledger attempt; the "no new acceptance" pairs really added none.
+  const bySeq = new Map(attempts.map((a) => [a.seq, a]));
+  const errors = seen.filter((s) => s.error !== undefined);
+  const proving = errors.filter(
+    (s) =>
+      (PROVES_NO_NEW_ACCEPTANCE as Record<number, string | undefined>)[Number(s.status)] ===
+      s.error?.error,
+  );
+  ctx.assert(
+    `${tag} every non-2xx body is a SendMessageError whose attemptSeq names a ledger attempt with that result; 400/429/503 pairs added no acceptance`,
+    seen.every((s) => s.unparsed !== true) &&
+      errors.length === seen.filter((s) => s.status !== "timeout" && s.status >= 300).length &&
+      new Set(errors.map((s) => s.error?.attemptSeq)).size === errors.length &&
+      errors.every((s) => {
+        const a = bySeq.get(s.error?.attemptSeq ?? 0);
+        return a !== undefined && EXPECTED[a.result] === s.status;
+      }) &&
+      proving.length > 0 &&
+      proving.every((s) => {
+        const a = bySeq.get(s.error?.attemptSeq ?? 0);
+        return a !== undefined && a.providerMessageId === null && !ACCEPTING.has(a.result);
+      }),
+    { errors: errors.length, proving: proving.length },
+  );
+
+  const accepting = attempts.filter((a) => ACCEPTING.has(a.result));
+  const ids = new Set(acceptances.map((a) => a.providerMessageId));
+  ctx.assert(
+    `${tag} acceptances = accepting attempts; every 2xx names a ledger acceptance`,
+    acceptances.length > 0 &&
+      acceptances.length === accepting.length &&
+      accepting.every((a) => a.providerMessageId !== null && ids.has(a.providerMessageId)) &&
+      seen.every((s) => s.providerMessageId === undefined || ids.has(s.providerMessageId)),
+    { acceptances: acceptances.length, accepting: accepting.length },
+  );
+
+  const perKey = countBy(acceptances, (a) => a.idempotencyKey);
+  const sendsPerKey = countBy(requests, (r) => r.key);
+  if (mode === "keyed") {
+    const pmidsPerKey = new Map<string, Set<string>>();
+    for (const s of seen) {
+      if (s.providerMessageId === undefined) continue;
+      const set = pmidsPerKey.get(s.key) ?? new Set<string>();
+      set.add(s.providerMessageId);
+      pmidsPerKey.set(s.key, set);
+    }
+    ctx.assert(
+      "[keyed] at most one acceptance per key, and every 2xx for a key names that acceptance",
+      [...perKey.values()].every((n) => n <= 1) &&
+        [...pmidsPerKey.values()].every((s) => s.size === 1),
+      {
+        keysWithAcceptance: perKey.size,
+        repeatedKeys: [...sendsPerKey.values()].filter((n) => n > 1).length,
+      },
+    );
+  } else {
+    const accPerKey = countBy(accepting, (a) => a.idempotencyKey ?? "");
+    const dupKeys = [...perKey.values()].filter((n) => n >= 2).length;
+    ctx.assert(
+      "[unkeyed] repeats are not deduplicated: acceptances per key = accepting attempts per key",
+      sameCounts(perKey, accPerKey) && dupKeys > 0 && !byResult.has("replayed"),
+      { keysWithTwoOrMore: dupKeys },
+    );
+  }
+
+  // Receipts are held while paused.
+  await new Promise((r) => setTimeout(r, 400));
+  const heldPending = (await (await client.v1.ledger.$get()).json()).pendingReceipts;
+  const leaked = sink.posts.filter((p) => p.path === sinkPath).length;
+  ctx.assert(`${tag} receiptsPaused holds every receipt back`, heldPending > 0 && leaked === 0, {
+    pending: heldPending,
+    posted: leaked,
+  });
+
+  // Resume and flush.
+  await client.v1._control.$post({ json: { receiptsPaused: false } });
+  const flushed = await ctx.time(`${mode}-flush`, async () => {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const l = Ledger.parse(await (await client.v1.ledger.$get()).json());
+      if (l.pendingReceipts === 0) return l;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return undefined;
+  });
+  ctx.assert(`${tag} all receipts flushed`, flushed !== undefined);
+  if (flushed === undefined) return;
+  ctx.artifact(`ledger-${mode}.json`, JSON.stringify(flushed, null, 2));
+
+  const posts = sink.posts.filter((p) => p.path === sinkPath);
+  const parsed = posts.map((p) => ({ ...p, receipt: Receipt.safeParse(p.body) }));
+  const ok = parsed.filter((p) => p.status === 204);
+  const received = new Set(
+    ok.flatMap((p) => (p.receipt.success ? [p.receipt.data.receiptId] : [])),
+  );
+  const emitted = flushed.acceptances.flatMap((a) => a.receiptsEmitted);
+  ctx.assert(
+    `${tag} every receipt body parses as Receipt; receipt ids received by the sink ⊇ emitted`,
+    parsed.every((p) => p.receipt.success) && emitted.every((id) => received.has(id)),
+    { posts: posts.length, emitted: emitted.length, receivedDistinct: received.size },
+  );
+
+  const byPmid = new Map(flushed.acceptances.map((a) => [a.providerMessageId, a]));
+  const receipts = ok.flatMap((p) => (p.receipt.success ? [p.receipt.data] : []));
+  const wrong = receipts.filter((r) => {
+    const a = byPmid.get(r.providerMessageId);
+    if (a === undefined || a.clientReference !== r.clientReference) return true;
+    return r.sequence === 2 ? r.status !== a.terminalStatus : r.status !== "sent";
+  });
+  const completeness = flushed.acceptances.every((a) => {
+    const got = new Set(
+      receipts.filter((r) => r.providerMessageId === a.providerMessageId).map((r) => r.receiptId),
+    );
+    return a.terminalStatus === null ? got.size === 0 : got.size === 2;
+  });
+  ctx.assert(
+    `${tag} terminal receipts match the ledger's terminalStatus; noReceipt messages get none`,
+    wrong.length === 0 && completeness,
+    {
+      wrong: wrong.slice(0, 5),
+      noReceipt: flushed.acceptances.filter((a) => a.terminalStatus === null).length,
+    },
+  );
+
+  const refused = parsed.filter((p) => p.status !== 204);
+  const deliveredCount = countBy(receipts, (r) => r.receiptId);
+  const reordered = flushed.acceptances.filter((a) => {
+    const order = a.receiptsEmitted;
+    return (
+      order.indexOf(`${a.providerMessageId}-r2`) >= 0 &&
+      order.indexOf(`${a.providerMessageId}-r2`) < order.indexOf(`${a.providerMessageId}-r1`)
+    );
+  });
+  ctx.assert(
+    `${tag} receipt chaos reached the sink: refused posts retried, duplicates, reorders`,
+    refused.length > 0 &&
+      refused.every((p) => p.receipt.success && received.has(p.receipt.data.receiptId)) &&
+      [...deliveredCount.values()].some((n) => n >= 2) &&
+      reordered.length > 0,
+    {
+      refused: refused.length,
+      duplicated: [...deliveredCount.values()].filter((n) => n >= 2).length,
+      reordered: reordered.length,
+    },
+  );
+
+  await killPid(proc.child, "SIGTERM");
+  ctx.assert(`${tag} exits cleanly on SIGTERM`, proc.child.exitCode === 0, {
+    exitCode: proc.child.exitCode,
+  });
+}
+
+export default defineScenario({
+  name: "fake-provider",
+  description:
+    "Fake provider from the real entry point in keyed and unkeyed mode: its ledger agrees with clients and the receipt sink",
+  covers: ["app/fake-provider/**", "contracts/fake-provider.ts"],
+  async run(ctx) {
+    const sink = await startSink(ctx);
+    await runMode(ctx, "keyed", sink);
+    await runMode(ctx, "unkeyed", sink);
+    ctx.artifact("sink-posts.json", JSON.stringify(sink.posts, null, 2));
+  },
+});

@@ -1,6 +1,12 @@
 import { defineConfig } from "vite-plus";
 
-const generated = ["proof/out/**", "lint/canaries/**", "lint/rule-tests/**", ".tools/**"];
+const generated = [
+  ".claude/**",
+  "proof/out/**",
+  "lint/canaries/**",
+  "lint/rule-tests/**",
+  ".tools/**",
+];
 
 export default defineConfig({
   lint: {
@@ -44,6 +50,7 @@ export default defineConfig({
           "tsc -p tsconfig.json",
           "vp test run --project unit",
           "node lint/check.ts",
+          "node spec/check.ts",
           "node scripts/secrets.ts",
           "node scripts/workflows-lint.ts",
         ],

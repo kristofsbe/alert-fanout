@@ -1,0 +1,7 @@
+id: workers-no-raw-fetch
+valid:
+  - 'await provider.send(key, message);'
+  - 'const fetched = await loadBatch(id);'
+invalid:
+  - 'await fetch("http://provider/send", { method: "POST" });'
+  - 'await globalThis.fetch(url);'

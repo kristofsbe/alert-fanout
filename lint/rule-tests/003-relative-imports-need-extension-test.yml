@@ -1,0 +1,13 @@
+id: relative-imports-need-extension
+valid:
+  - 'import { a } from "./a.ts";'
+  - 'import data from "../fixtures/area.json" with { type: "json" };'
+  - 'import { Hono } from "hono";'
+  - 'import { readFileSync } from "node:fs";'
+  - 'export * from "./b.ts";'
+invalid:
+  - 'import { a } from "./a";'
+  - 'import { a } from "./a.js";'
+  - 'import { a } from "@/core/a.ts";'
+  - 'export * from "../b";'
+  - 'const m = await import("./lazy");'

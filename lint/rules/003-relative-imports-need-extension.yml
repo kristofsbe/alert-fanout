@@ -1,0 +1,20 @@
+# Cause: Node 26 type stripping resolves files exactly; it ignores tsconfig paths and adds no extensions.
+id: relative-imports-need-extension
+language: TypeScript
+severity: error
+message: Node runs these files directly. Relative imports need the .ts (or .json) extension; no path aliases.
+rule:
+  kind: string
+  all:
+    - any:
+        - inside: { kind: import_statement, stopBy: end }
+        - inside: { kind: export_statement, stopBy: end }
+        - inside:
+            kind: call_expression
+            has: { field: function, kind: import }
+            stopBy: end
+    - any:
+        - all:
+            - regex: "^['\"]\\.\\.?/"
+            - not: { regex: "\\.(ts|json)['\"]$" }
+        - regex: '^[''"](@/|~/)'

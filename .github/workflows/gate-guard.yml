@@ -1,0 +1,40 @@
+# Fails when a PR touches gates without the gate-change label.
+# Runs on pull_request_target so a PR cannot edit this check: it uses only base-branch code,
+# never checks out the PR and only reads the PR's file list and labels through the API.
+name: gate-guard
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] no checkout, read-only token, no PR code runs
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  gate-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check gate files against the gate-change label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') }}
+        run: |
+          set -euo pipefail
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          gates='^(\.github/|lint/rules/|lint/rule-tests/|lint/canaries/|lint/check\.ts$|proof/scenarios/|proof/thresholds|sgconfig\.yml$|\.gitleaks\.toml$|vite\.config\.ts$|scripts/(secrets|workflows-lint|tools)\.ts$)'
+          touched=$(printf '%s\n' "$files" | grep -E "$gates" || true)
+          if [ -z "$touched" ]; then
+            echo "No gate files touched."
+            exit 0
+          fi
+          printf 'Gate files touched:\n%s\n' "$touched"
+          if [ "$HAS_LABEL" = "true" ]; then
+            echo "gate-change label present: allowed, review required."
+            exit 0
+          fi
+          echo "::error::This PR changes gate files. Add the gate-change label and state the reason in the PR body."
+          exit 1

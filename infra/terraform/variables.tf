@@ -8,9 +8,15 @@ variable "operator_cidr" {
   description = "CIDR allowed to reach the load balancer (the operator's own address, e.g. 203.0.113.7/32). No default on purpose."
   type        = string
 
+  # A /24 or longer, written canonically: "1.2.3.4/0" or "10.0.0.0/8" would open the load balancer
+  # to far more than the operator.
   validation {
-    condition     = can(cidrnetmask(var.operator_cidr)) && var.operator_cidr != "0.0.0.0/0"
-    error_message = "operator_cidr must be an IPv4 CIDR and not 0.0.0.0/0."
+    condition = (
+      can(cidrnetmask(var.operator_cidr))
+      && try(cidrsubnet(var.operator_cidr, 0, 0) == var.operator_cidr, false)
+      && try(tonumber(split("/", var.operator_cidr)[1]) >= 24, false)
+    )
+    error_message = "operator_cidr must be a canonical IPv4 CIDR with a prefix of /24 or longer, e.g. 203.0.113.7/32."
   }
 }
 
@@ -74,6 +80,16 @@ variable "extra_environment" {
   description = "Extra plain (non-secret) environment variables for every task, e.g. provider quotas or the fake-provider mode."
   type        = map(string)
   default     = {}
+
+  # These values are plain text in every task definition. Credentials go through Secrets Manager
+  # (the task definition's `secrets`), never here.
+  validation {
+    condition = alltrue([
+      for name in keys(var.extra_environment) :
+      length(regexall("(?i)(password|passwd|secret|token|credential|username|api_?key|private_?key)", name)) == 0
+    ])
+    error_message = "extra_environment must not carry credentials: its values are plain text in the task definition."
+  }
 }
 
 variable "log_retention_days" {

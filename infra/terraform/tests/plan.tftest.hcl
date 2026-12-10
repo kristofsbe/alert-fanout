@@ -161,3 +161,253 @@ run "operator_cidr_must_not_be_open" {
 
   expect_failures = [var.operator_cidr]
 }
+
+# A host address with a /0 prefix is a valid CIDR string but means the whole internet.
+run "operator_cidr_rejects_host_with_zero_prefix" {
+  command = plan
+
+  variables {
+    operator_cidr = "203.0.113.7/0"
+  }
+
+  expect_failures = [var.operator_cidr]
+}
+
+run "operator_cidr_rejects_wide_ranges" {
+  command = plan
+
+  variables {
+    operator_cidr = "10.0.0.0/8"
+  }
+
+  expect_failures = [var.operator_cidr]
+}
+
+run "operator_cidr_rejects_ipv6" {
+  command = plan
+
+  variables {
+    operator_cidr = "::/0"
+  }
+
+  expect_failures = [var.operator_cidr]
+}
+
+run "operator_cidr_accepts_a_small_range" {
+  command = plan
+
+  variables {
+    operator_cidr = "203.0.113.0/24"
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.alb_http_from_operator.cidr_ipv4 == "203.0.113.0/24"
+    error_message = "a canonical /24 is accepted"
+  }
+}
+
+run "extra_environment_rejects_credentials" {
+  command = plan
+
+  variables {
+    extra_environment = { PROVIDER_API_TOKEN = "x" }
+  }
+
+  expect_failures = [var.extra_environment]
+}
+
+run "network_exposure" {
+  command = plan
+
+  # Known ids, so rules can be compared with the groups they reference during plan.
+  override_resource {
+    target          = aws_security_group.alb
+    override_during = plan
+    values          = { id = "sg-alb" }
+  }
+  override_resource {
+    target          = aws_security_group.tasks
+    override_during = plan
+    values          = { id = "sg-tasks" }
+  }
+  override_resource {
+    target          = aws_internet_gateway.main
+    override_during = plan
+    values          = { id = "igw-main" }
+  }
+  override_resource {
+    target          = aws_route_table.private
+    override_during = plan
+    values          = { id = "rtb-private" }
+  }
+  override_resource {
+    target          = aws_subnet.private
+    override_during = plan
+    values          = { id = "subnet-private" }
+  }
+  override_resource {
+    target          = aws_subnet.public
+    override_during = plan
+    values          = { id = "subnet-public" }
+  }
+
+  # The only rule that admits an address range is the load balancer's; every other ingress rule
+  # admits a security group, never a CIDR.
+  assert {
+    condition = alltrue([
+      for r in [
+        aws_vpc_security_group_ingress_rule.tasks_from_alb,
+        aws_vpc_security_group_ingress_rule.tasks_from_tasks,
+        aws_vpc_security_group_ingress_rule.postgres_from_tasks,
+        aws_vpc_security_group_ingress_rule.rabbitmq_from_tasks,
+        aws_vpc_security_group_ingress_rule.valkey_from_tasks,
+      ] : r.cidr_ipv4 == null && r.cidr_ipv6 == null && r.prefix_list_id == null
+    ])
+    error_message = "tasks and data stores admit no address range"
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.tasks_from_alb.referenced_security_group_id == aws_security_group.alb.id
+      && aws_vpc_security_group_ingress_rule.tasks_from_tasks.referenced_security_group_id == aws_security_group.tasks.id
+    )
+    error_message = "tasks admit only the load balancer and other tasks"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in [
+        aws_vpc_security_group_ingress_rule.postgres_from_tasks,
+        aws_vpc_security_group_ingress_rule.rabbitmq_from_tasks,
+        aws_vpc_security_group_ingress_rule.valkey_from_tasks,
+      ] : r.referenced_security_group_id == aws_security_group.tasks.id
+    ])
+    error_message = "data stores admit only the tasks security group"
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.alb_http_from_operator.from_port == 80
+      && aws_vpc_security_group_ingress_rule.alb_http_from_operator.to_port == 80
+      && aws_vpc_security_group_ingress_rule.alb_http_from_operator.security_group_id == aws_security_group.alb.id
+    )
+    error_message = "the operator reaches only port 80 of the load balancer"
+  }
+
+  assert {
+    condition = (
+      toset(aws_db_subnet_group.postgres.subnet_ids) == toset(["subnet-private"])
+      && toset(aws_elasticache_subnet_group.valkey.subnet_ids) == toset(["subnet-private"])
+      && toset(aws_mq_broker.rabbitmq.subnet_ids) == toset(["subnet-private"])
+      && alltrue([for s in aws_ecs_service.role : toset(s.network_configuration[0].subnets) == toset(["subnet-public"])])
+    )
+    error_message = "data stores sit in the private subnets"
+  }
+
+  assert {
+    condition     = length(aws_route_table.private.route) == 0 && alltrue([for a in aws_route_table_association.private : a.route_table_id == aws_route_table.private.id])
+    error_message = "private subnets have no route out (no NAT gateway, no internet gateway)"
+  }
+
+  assert {
+    condition     = alltrue([for r in aws_route_table.public.route : r.gateway_id == aws_internet_gateway.main.id && r.nat_gateway_id == null])
+    error_message = "public subnets route through the internet gateway, not a NAT gateway"
+  }
+}
+
+# Teardown must leave nothing that bills or blocks a rerun: no deletion protection, no final
+# snapshots or backups, no recovery window, repositories and namespaces deleted with their content.
+# A mocked provider does not fill in schema defaults, so an unset argument is null here (and then
+# takes the provider default: no deletion protection, no skip_destroy, automated backups deleted).
+run "destroyable" {
+  command = plan
+
+  assert {
+    condition = (
+      !aws_db_instance.postgres.deletion_protection
+      && aws_db_instance.postgres.skip_final_snapshot
+      && aws_db_instance.postgres.final_snapshot_identifier == null
+      && aws_db_instance.postgres.backup_retention_period == 0
+      && aws_db_instance.postgres.delete_automated_backups != false
+    )
+    error_message = "RDS: no deletion protection, no final snapshot, no backups"
+  }
+
+  assert {
+    condition = (
+      aws_elasticache_replication_group.valkey.snapshot_retention_limit == 0
+      && aws_elasticache_replication_group.valkey.final_snapshot_identifier == null
+    )
+    error_message = "ElastiCache: no snapshots, no final snapshot"
+  }
+
+  assert {
+    condition     = aws_secretsmanager_secret.rabbitmq.recovery_window_in_days == 0
+    error_message = "the broker secret is deleted at once on destroy"
+  }
+
+  assert {
+    condition     = aws_lb.api.enable_deletion_protection != true
+    error_message = "load balancer without deletion protection"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.ecs.skip_destroy != true && aws_cloudwatch_log_group.ecs.retention_in_days == 1
+    error_message = "the log group is deleted on destroy and keeps one day"
+  }
+
+  assert {
+    condition = (
+      alltrue([for s in aws_service_discovery_service.role : s.force_destroy])
+      && alltrue([for s in aws_ecs_service.role : s.force_delete])
+    )
+    error_message = "Cloud Map services and ECS services are deleted without manual draining"
+  }
+}
+
+# Sizes match the plan: one small node each, single-AZ, no provisioned IOPS.
+run "cost_sanity" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_mq_broker.rabbitmq.host_instance_type == "mq.m7g.medium"
+      && aws_mq_broker.rabbitmq.deployment_mode == "SINGLE_INSTANCE"
+    )
+    error_message = "Amazon MQ: one mq.m7g.medium"
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.postgres.instance_class == "db.t4g.medium"
+      && !aws_db_instance.postgres.multi_az
+      && aws_db_instance.postgres.storage_type == "gp3"
+      && aws_db_instance.postgres.allocated_storage == 20
+      && aws_db_instance.postgres.max_allocated_storage == null
+      && aws_db_instance.postgres.performance_insights_enabled != true
+      && coalesce(aws_db_instance.postgres.monitoring_interval, 0) == 0
+      && coalesce(aws_db_instance.postgres.iops, 0) == 0
+    )
+    error_message = "RDS: db.t4g.medium, single-AZ, 20 GB gp3 at baseline IOPS, no storage autoscaling or extra monitoring"
+  }
+
+  assert {
+    condition = (
+      aws_elasticache_replication_group.valkey.node_type == "cache.t4g.micro"
+      && aws_elasticache_replication_group.valkey.num_cache_clusters == 1
+      && !aws_elasticache_replication_group.valkey.multi_az_enabled
+      && !aws_elasticache_replication_group.valkey.automatic_failover_enabled
+    )
+    error_message = "Valkey: one cache.t4g.micro node, no replica"
+  }
+
+  assert {
+    condition     = sum([for s in aws_ecs_service.role : s.desired_count]) == 14
+    error_message = "14 Fargate tasks"
+  }
+
+  assert {
+    condition     = aws_ecs_cluster.main.setting == toset([{ name = "containerInsights", value = "disabled" }])
+    error_message = "no Container Insights"
+  }
+}

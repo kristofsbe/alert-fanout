@@ -20,18 +20,19 @@ The rules every component follows. The Quint model (`spec/delivery.qnt`) and the
 
 Ordered by `(attempt_no, rank)`; every write moves forward in that order.
 
-| From                       | To                               | When                                                                                                  | Writer                   |
-| -------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------ |
-| `queued(n)`                | `sending(n)` + lease             | worker claims it (compare-and-set)                                                                    | worker                   |
-| `sending(n)`               | `accepted(n)`                    | provider 2xx (202, or 200 replayed)                                                                   | worker                   |
-| `sending(n)`               | `queued(n+1)`                    | definite non-acceptance (429, 503) and attempts left                                                  | worker                   |
-| `sending(n)`               | `queued(n+1)`                    | keyed mode, ambiguous result (500, timeout, reset) and attempts left: retry with the same key is safe | worker                   |
-| `sending(n)`               | `failed(n)`                      | 400/409, or definite non-acceptance with no attempts left, and not `uncertain`                        | worker                   |
-| `sending(n)`               | `unknown(n)`                     | as the row above, but `uncertain`                                                                     | worker                   |
-| `sending(n)`               | `unknown(n)`                     | unkeyed mode, ambiguous result: never resend; keyed mode, ambiguous result with no attempts left      | worker                   |
-| `sending(n)` lease expired | `queued(n+1)` + new outbox batch | keyed mode, attempts left                                                                             | reaper                   |
-| `sending(n)` lease expired | `unknown(n)`                     | unkeyed mode; keyed mode with no attempts left                                                        | reaper                   |
-| `unknown(n)`               | `accepted(n)`                    | a correlated receipt arrives, or the worker's late 2xx                                                | `apply_receipt` / worker |
+| From                       | To                                                | When                                                                                                  | Writer                   |
+| -------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------ |
+| `queued(n)`                | `sending(n)` + lease                              | worker claims it (compare-and-set)                                                                    | worker                   |
+| `sending(n)`               | `accepted(n)`                                     | provider 2xx (202, or 200 replayed)                                                                   | worker                   |
+| `sending(n)`               | `queued(n+1)`                                     | definite non-acceptance (429, 503) and attempts left                                                  | worker                   |
+| `sending(n)`               | `queued(n+1)`                                     | keyed mode, ambiguous result (500, timeout, reset) and attempts left: retry with the same key is safe | worker                   |
+| `sending(n)`               | `failed(n)`                                       | 400 `invalid_request`, or definite non-acceptance with no attempts left, and not `uncertain`          | worker                   |
+| `sending(n)`               | `unknown(n)` (or `accepted` if an outcome exists) | 409 `key_conflict`: the key already has an acceptance; no retry; sets `uncertain`                     | worker                   |
+| `sending(n)`               | `unknown(n)`                                      | as the row above, but `uncertain`                                                                     | worker                   |
+| `sending(n)`               | `unknown(n)`                                      | unkeyed mode, ambiguous result: never resend; keyed mode, ambiguous result with no attempts left      | worker                   |
+| `sending(n)` lease expired | `queued(n+1)` + new outbox batch                  | keyed mode, attempts left                                                                             | reaper                   |
+| `sending(n)` lease expired | `unknown(n)`                                      | unkeyed mode; keyed mode with no attempts left                                                        | reaper                   |
+| `unknown(n)`               | `accepted(n)`                                     | a correlated receipt arrives, or the worker's late 2xx                                                | `apply_receipt` / worker |
 
 - `uncertain` is a per-delivery flag, set on any ambiguous result or reaped lease. It never resets. `failed` is only reported when no attempt can have been accepted.
 - A write for an older `attempt_no` than the current one is rejected and logged (the stale worker lost its lease).

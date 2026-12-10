@@ -15,12 +15,23 @@ export default defineConfig({
     printWidth: 100,
   },
   test: {
-    include: [
-      "core/**/*.test.ts",
-      "adapters/**/*.test.ts",
-      "app/**/*.test.ts",
-      "proof/**/*.test.ts",
-      "lint/**/*.test.ts",
+    // unit: pure and in-process tests, part of `verify`. int: needs Docker (Testcontainers), `vp run test:int`.
+    projects: [
+      {
+        test: {
+          name: "unit",
+          include: ["{core,adapters,app,contracts,proof,lint,scripts}/**/*.test.ts"],
+          exclude: ["**/*.int.test.ts", "**/node_modules/**"],
+        },
+      },
+      {
+        test: {
+          name: "int",
+          include: ["{core,adapters,app,contracts,proof}/**/*.int.test.ts"],
+          testTimeout: 120_000,
+          hookTimeout: 180_000,
+        },
+      },
     ],
     passWithNoTests: true,
   },
@@ -31,11 +42,15 @@ export default defineConfig({
         command: [
           "vp check --deny-warnings",
           "tsc -p tsconfig.json",
-          "vp test run",
+          "vp test run --project unit",
           "node lint/check.ts",
           "node scripts/secrets.ts",
           "node scripts/workflows-lint.ts",
         ],
+        cache: false,
+      },
+      "test:int": {
+        command: "vp test run --project int",
         cache: false,
       },
       proof: {

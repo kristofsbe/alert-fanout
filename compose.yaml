@@ -1,0 +1,41 @@
+# Local stack. No fixed host ports: each service publishes an ephemeral port, so several
+# worktrees and lanes can run side by side. Find a port with `docker compose -p <project> port <service> <port>`.
+# Images pinned by digest; versions in docs/decisions.md (D5).
+name: alert-fanout
+
+services:
+  postgres:
+    image: postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4
+    environment:
+      POSTGRES_USER: af_owner
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: alert_fanout
+    command:
+      ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB", "-c", "fsync=on"]
+    ports: ["5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U af_owner -d alert_fanout"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  rabbitmq:
+    image: rabbitmq:4.3.8-management-alpine@sha256:24914092bd3229a0ac677be6b6fe832d8ec71f83d90fcdcc10208a5e2c94c7d8
+    environment:
+      RABBITMQ_DEFAULT_USER: af
+      RABBITMQ_DEFAULT_PASS: local-only
+    ports: ["5672", "15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 2s
+      timeout: 10s
+      retries: 60
+
+  valkey:
+    image: valkey/valkey:9.1.5-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee
+    ports: ["6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

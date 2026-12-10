@@ -30,6 +30,19 @@ jobs:
           cache: true
       - run: vp run verify
 
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
+        with:
+          node-version-file: .node-version
+          cache: true
+      - run: vp run test:int
+
   proof:
     runs-on: ubuntu-latest
     timeout-minutes: 45

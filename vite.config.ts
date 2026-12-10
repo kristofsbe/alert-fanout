@@ -29,7 +29,7 @@ export default defineConfig({
       // One entry point. CI calls exactly these tasks from a clean checkout.
       verify: {
         command: [
-          "vp check",
+          "vp check --deny-warnings",
           "tsc -p tsconfig.json",
           "vp test run",
           "node lint/check.ts",

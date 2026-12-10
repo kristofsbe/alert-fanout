@@ -4,6 +4,10 @@ valid:
   - 'import { transition } from "./delivery.ts";'
   - 'import type { Brand } from "../brand.ts";'
   - 'export { x } from "./x.ts";'
+  - 'export type Status = "sent" | "failed";'
+  - 'export function f(): string { return "hono"; }'
+  - 'import fc from "fast-check";'
+  - 'import { it } from "vite-plus/test";'
 invalid:
   - 'import postgres from "postgres";'
   - 'import { Hono } from "hono";'

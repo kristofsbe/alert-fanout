@@ -1,5 +1,6 @@
 # Cause: domain code that imports a driver, framework or I/O module can no longer be tested without I/O.
-# Allowlist: relative imports that stay out of adapters/, app/, proof/ and contracts/, plus node:crypto.
+# Allowlist: relative imports that stay out of adapters/, app/, proof/ and contracts/, plus node:crypto
+# and the test libraries.
 id: core-pure-imports
 language: TypeScript
 severity: error
@@ -11,7 +12,8 @@ rule:
   all:
     - any:
         - inside: { kind: import_statement, stopBy: end }
-        - inside: { kind: export_statement, stopBy: end }
+        # Only the module of `export … from "x"`, not every string in an exported declaration.
+        - inside: { kind: export_statement, field: source }
         - inside:
             kind: call_expression
             has: { field: function, any: [{ kind: import }, { regex: "^require$" }] }
@@ -19,6 +21,8 @@ rule:
     - not:
         any:
           - regex: '^[''"]node:crypto[''"]$'
+          # Test-only libraries for core/**/*.test.ts and core/testing/; neither does I/O.
+          - regex: '^[''"](fast-check|vite-plus/test)[''"]$'
           - all:
               - regex: "^['\"]\\.\\.?/"
               - not: { regex: '(^[''"]|/)(adapters|app|proof|contracts)/' }

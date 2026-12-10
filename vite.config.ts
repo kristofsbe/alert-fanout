@@ -53,6 +53,7 @@ export default defineConfig({
           "node spec/check.ts",
           "node scripts/secrets.ts",
           "node scripts/workflows-lint.ts",
+          "node infra/terraform/check.ts",
         ],
         cache: false,
       },
@@ -62,6 +63,10 @@ export default defineConfig({
       },
       proof: {
         command: "node proof/run.ts",
+        cache: false,
+      },
+      "infra:check": {
+        command: "node infra/terraform/check.ts",
         cache: false,
       },
       tools: {

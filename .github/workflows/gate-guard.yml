@@ -21,7 +21,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') }}
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
@@ -32,7 +31,9 @@ jobs:
             exit 0
           fi
           printf 'Gate files touched:\n%s\n' "$touched"
-          if [ "$HAS_LABEL" = "true" ]; then
+          # Read labels now, not from the event payload: "opened" and "labeled" runs can race.
+          labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name')
+          if printf '%s\n' "$labels" | grep -qx 'gate-change'; then
             echo "gate-change label present: allowed, review required."
             exit 0
           fi

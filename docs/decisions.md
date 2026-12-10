@@ -25,3 +25,18 @@ Short records: decisions (ADRs), spike results, deviations from the plan, and re
 - Standing proof: `vp run proof api-entry --seed 1`.
 - Finding: tsrs (inside `vp check`) and `tsc` 7.0.2 can report the same error on different lines of a multi-line call. A `@ts-expect-error` above a multi-line expression then passes one checker and fails the other. Keep each expected-error case on one line.
 - Fallback (Hono 4.13) not needed.
+
+## D4 · gate-guard and the default `pull_request_target` policy (2026-12-11)
+
+- GitHub blocks `pull_request_target` on public repositories by default (default Actions event policy). gate-guard failed to start.
+- Fix: a repository Actions policy scoped to `.github/workflows/gate-guard.yml` that allows only `pull_request_target`. All other workflows keep the default. gate-guard still checks out nothing and runs no PR code.
+
+## D5 · Local images (2026-12-11)
+
+- `postgis/postgis:18-3.6` ships PostgreSQL 18.6 and PostGIS 3.6.4; the plan named 18.7 and 3.6.3 (what RDS ships). The patch-level difference is accepted for local runs and CI; the AWS recording uses RDS's versions. Images are pinned by digest in `compose.yaml`.
+- RabbitMQ 4.3.8 (management image), Valkey 9.1.5.
+- No fixed host ports: every service publishes an ephemeral port; the proof runner looks them up per Compose project.
+
+## D6 · Geometry for targeting (2026-12-11)
+
+- Area and resident locations are stored in EPSG:4326 and compared with `ST_Covers` (planar on lon/lat). Border points are included. At city scale the difference from a projected CRS is far below address precision, and a border fixture stays exact because no reprojection happens.

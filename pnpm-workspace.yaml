@@ -1,5 +1,9 @@
 allowBuilds:
   "@ast-grep/cli": true
+  # Optional native speedups of testcontainers' SSH/protobuf deps; not needed.
+  cpu-features: false
+  protobufjs: false
+  ssh2: false
 minimumReleaseAgeExclude:
   - "@types/node@26.6.12"
   - hono@5.0.1

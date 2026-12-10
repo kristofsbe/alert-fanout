@@ -6,12 +6,19 @@
   "type": "module",
   "dependencies": {
     "@hono/node-server": "2.1.11",
+    "drizzle-orm": "0.45.4",
     "hono": "5.0.1",
+    "postgres": "4.3.0",
+    "rabbitmq-client": "5.2.0",
+    "redis": "6.4.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@ast-grep/cli": "0.51.3",
+    "@testcontainers/postgresql": "12.2.2",
     "@types/node": "26.6.12",
+    "fast-check": "4.11.0",
+    "testcontainers": "12.2.2",
     "typescript": "7.0.2",
     "vite-plus": "1.10.0"
   },

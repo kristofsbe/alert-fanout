@@ -1,0 +1,5 @@
+allowBuilds:
+  "@ast-grep/cli": true
+minimumReleaseAgeExclude:
+  - "@types/node@26.6.12"
+  - hono@5.0.1

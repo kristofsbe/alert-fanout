@@ -1,0 +1,8 @@
+# gitleaks config: default rules. The only allowlist skips installed or generated files
+# that are not in git. Any other allowlist entry needs a reason and a gate-change PR.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Installed or generated, never committed"
+paths = ['''(^|/)node_modules/''', '''(^|/)\.tools/''', '''(^|/)proof/out/''', '''(^|/)\.git/''']

@@ -1,0 +1,15 @@
+id: core-pure-imports
+valid:
+  - 'import { createHash } from "node:crypto";'
+  - 'import { transition } from "./delivery.ts";'
+  - 'import type { Brand } from "../brand.ts";'
+  - 'export { x } from "./x.ts";'
+invalid:
+  - 'import postgres from "postgres";'
+  - 'import { Hono } from "hono";'
+  - 'import { readFileSync } from "node:fs";'
+  - 'import { z } from "zod";'
+  - 'import { db } from "../adapters/db.ts";'
+  - 'import { db } from "../../app/api/server.ts";'
+  - 'export { sql } from "drizzle-orm";'
+  - 'const m = await import("rabbitmq-client");'

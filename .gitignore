@@ -1,0 +1,9 @@
+node_modules/
+.tools/
+proof/out/
+dist/
+coverage/
+*.log
+.env
+.env.*
+!.env.example

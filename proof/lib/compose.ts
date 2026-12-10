@@ -5,12 +5,6 @@ import { resolve } from "node:path";
 import type { ScenarioContext } from "./scenario.ts";
 
 const composeFile = resolve(import.meta.dirname, "../../compose.yaml");
-const IMAGES: Record<Service, string> = {
-  postgres: "postgis/postgis:18-3.6",
-  rabbitmq: "rabbitmq:4.3.8-management-alpine",
-  valkey: "valkey/valkey:9.1.5-alpine",
-};
-
 export type Service = "postgres" | "rabbitmq" | "valkey";
 
 export type StackEndpoints = {
@@ -45,7 +39,11 @@ export async function composeUp(
   await ctx.time("compose-up", async () => {
     compose(ctx.project, ["up", "-d", "--wait", "--wait-timeout", "180", ...services]);
   });
-  for (const s of services) await ctx.recordImage(IMAGES[s]);
+  // compose.yaml pins every image by digest, so the configured reference is the digest record.
+  for (const s of services) {
+    const ref = compose(ctx.project, ["config", "--images", s]);
+    await ctx.recordImage(ref);
+  }
   const out: StackEndpoints = {};
   if (services.includes("postgres")) {
     out.postgresUrl = `postgres://af_owner:local-only@127.0.0.1:${hostPort(ctx.project, "postgres", 5432)}/alert_fanout`;

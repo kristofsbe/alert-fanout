@@ -118,12 +118,15 @@ async function runOne(s: Scenario, seed: number, sha: string, dirty: boolean): P
       cleanups.push(fn);
     },
     recordImage(ref) {
+      const pinned = /@(sha256:[0-9a-f]{64})$/.exec(ref)?.[1];
+      if (pinned) {
+        images.push({ ref, digest: pinned });
+        return Promise.resolve();
+      }
       const digest = execFileSync(
         "docker",
         ["image", "inspect", "--format", "{{json .RepoDigests}}", ref],
-        {
-          encoding: "utf8",
-        },
+        { encoding: "utf8" },
       );
       const list = JSON.parse(digest) as string[];
       images.push({ ref, digest: list[0] ?? "local-build" });

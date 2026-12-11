@@ -108,6 +108,13 @@ const exited = (child: ChildProcess) =>
     else child.once("exit", (code) => r(code));
   });
 
+/** Residents the page's resident map loaded for its view (data-residents, set once loaded). */
+async function residentDots(page: Page): Promise<number> {
+  const map = page.locator("section.resident-map:not([data-residents=''])");
+  await map.waitFor();
+  return Number(await map.getAttribute("data-residents"));
+}
+
 type UiCounters = Record<string, ProgressCounts>;
 
 /** The counters table as the operator sees it: row per channel (and "total"), cell per counter. */
@@ -266,6 +273,12 @@ export default defineScenario({
     }
     await page.getByText("2 parcels, 1 area after joining.").waitFor();
     ctx.assert("two adjacent parcels drawn with the keyboard join into one area", true);
+    const dotsOnNewAlert = await residentDots(page);
+    ctx.assert(
+      "the resident map on the new-alert page shows synthetic residents from GET /residents",
+      dotsOnNewAlert > 0 && dotsOnNewAlert <= RESIDENTS,
+      { dots: dotsOnNewAlert },
+    );
 
     // 2. Without a title the API answers 400; the UI shows the issue from the problem body.
     await page
@@ -311,6 +324,12 @@ export default defineScenario({
     ctx.artifact("posted-alert.json", JSON.stringify(posted.data, null, 2));
     await page.waitForURL(`**/alerts/${alertId}`);
     await page.locator("table.counters").waitFor();
+    const dotsOnAlert = await residentDots(page);
+    ctx.assert(
+      "the alert page's map shows synthetic residents around the sent area",
+      dotsOnAlert > 0 && dotsOnAlert <= RESIDENTS,
+      { dots: dotsOnAlert },
+    );
     await pause(1_500);
     ctx.artifact("progress-running.png", await page.screenshot({ fullPage: true }));
 

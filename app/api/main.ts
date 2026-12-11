@@ -4,7 +4,14 @@
 import { serve } from "@hono/node-server";
 import { z } from "zod";
 import { createBrokerPublisher } from "../../adapters/broker/publisher.ts";
-import { alertExists, createAlert, listUnreachable, readProgress } from "../../adapters/db/repo.ts";
+import {
+  alertArea,
+  alertExists,
+  createAlert,
+  listUnreachable,
+  readProgress,
+  residentsInBbox,
+} from "../../adapters/db/repo.ts";
 import { amqpUrl, databaseUrl, intVar, parseEnv } from "../config.ts";
 import { createLog, errorFields, openBroker, openDb, runMain, untilAborted } from "../runtime.ts";
 import { InvalidAreaError, createApp } from "./app.ts";
@@ -46,7 +53,9 @@ runMain(log, async (s) => {
         if (!(await alertExists(sql, alertId))) return undefined;
         return listUnreachable(sql, { alertId, ...page });
       },
+      area: (alertId) => alertArea(sql, alertId),
     },
+    residents: { inBbox: (bbox, limit) => residentsInBbox(sql, bbox, limit) },
     receipts: {
       publish: (r) => publisher.publishReceipt(r, { timeoutMs: env.RECEIPT_PUBLISH_TIMEOUT_MS }),
     },

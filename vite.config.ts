@@ -119,6 +119,15 @@ export default defineConfig({
       // Benchmark (docs/benchmark.md). Local: the bench-local scenario at a chosen size
       // (`vp run bench:local --residents 300000`). AWS: each accepts --dry-run, and runs for real
       // only with AF_BENCH_I_AM_KRISTOF=1.
+      // Local showcase: the whole system with synthetic residents; runs until Ctrl-C.
+      demo: {
+        command: "node app/demo/main.ts",
+        cache: false,
+      },
+      "demo:record": {
+        command: "node app/demo/record.ts",
+        cache: false,
+      },
       "bench:local": {
         command: "node scripts/bench-local.ts",
         cache: false,

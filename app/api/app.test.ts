@@ -1,6 +1,13 @@
 // In-process tests of the API surface with fake ports (app.request, no network, no database).
 import { describe, expect, test } from "vite-plus/test";
-import { AlertProgress, UnreachablePage, type ProgressCounts } from "../../contracts/alerts.ts";
+import {
+  AlertDetail,
+  AlertProgress,
+  ResidentsPage,
+  UnreachablePage,
+  type Bbox,
+  type ProgressCounts,
+} from "../../contracts/alerts.ts";
 import type { Receipt } from "../../contracts/fake-provider.ts";
 import { InvalidAreaError, createApp, type AlertsPort } from "./app.ts";
 
@@ -26,6 +33,27 @@ const receipt: Receipt = {
   occurredAt: "2026-12-11T00:00:00.000Z",
 };
 
+const AREA = {
+  type: "MultiPolygon" as const,
+  coordinates: [
+    [
+      [
+        [4.4, 51],
+        [4.5, 51],
+        [4.5, 51.05],
+        [4.4, 51],
+      ],
+    ],
+  ] as [number, number][][][],
+};
+/** Ten residents on a diagonal from (4.40, 51.00) to (4.49, 51.09), ids 1..10. */
+const DOTS = Array.from({ length: 10 }, (_, i) => ({
+  id: i + 1,
+  lon: 4.4 + i * 0.01,
+  lat: 51 + i * 0.01,
+  channels: ["sms" as const],
+}));
+
 function setup(
   opts: {
     publish?: (r: Receipt) => Promise<void>;
@@ -34,6 +62,7 @@ function setup(
   } = {},
 ) {
   const published: Receipt[] = [];
+  const bboxes: { bbox: Bbox; limit: number }[] = [];
   const items = Array.from({ length: 5 }, (_, i) => ({
     deliveryId: i + 10,
     residentId: i + 1,
@@ -60,9 +89,20 @@ function setup(
       Promise.resolve(
         id === ID ? items.filter((i) => i.deliveryId > afterId).slice(0, limit) : undefined,
       ),
+    area: (id) => Promise.resolve(id === ID ? AREA : undefined),
   };
   const app = createApp({
     alerts,
+    residents: {
+      inBbox: (bbox, limit) => {
+        bboxes.push({ bbox, limit });
+        const inside = DOTS.filter(
+          (d) =>
+            d.lon >= bbox.west && d.lon <= bbox.east && d.lat >= bbox.south && d.lat <= bbox.north,
+        );
+        return Promise.resolve(inside.slice(0, limit));
+      },
+    },
     receipts: {
       publish:
         opts.publish ??
@@ -74,7 +114,7 @@ function setup(
     progressIntervalMs: 5,
     log: () => {},
   });
-  return { app, published };
+  return { app, published, bboxes };
 }
 
 const post = (body: unknown) => ({
@@ -196,4 +236,55 @@ describe("GET /alerts/:id/unreachable", () => {
     expect(p2.nextAfter).toBeNull();
     expect((await app.request(`/alerts/${ID}/unreachable?limit=0`)).status).toBe(400);
   });
+});
+
+describe("GET /alerts/:id", () => {
+  test("returns the stored area; 404 for an unknown alert, 400 for a bad id", async () => {
+    const { app } = setup();
+    const res = await app.request(`/alerts/${ID}`);
+    expect(res.status).toBe(200);
+    expect(AlertDetail.parse(await res.json())).toEqual({ alertId: ID, area: AREA });
+    const missing = "01900000-0000-7000-8000-000000000002";
+    expect((await app.request(`/alerts/${missing}`)).status).toBe(404);
+    expect((await app.request("/alerts/not-a-uuid")).status).toBe(400);
+  });
+});
+
+describe("GET /residents", () => {
+  test("passes the parsed bbox to the port and lists the residents inside", async () => {
+    const { app, bboxes } = setup();
+    const res = await app.request("/residents?bbox=4.395,50.995,4.425,51.025");
+    expect(res.status).toBe(200);
+    const page = ResidentsPage.parse(await res.json());
+    expect(page.items.map((d) => d.id)).toEqual([1, 2, 3]);
+    expect(page.truncated).toBe(false);
+    // One more than the limit, to know whether the page is truncated.
+    expect(bboxes).toEqual([
+      { bbox: { west: 4.395, south: 50.995, east: 4.425, north: 51.025 }, limit: 5001 },
+    ]);
+  });
+
+  test("truncated when more residents lie inside than the limit", async () => {
+    const { app } = setup();
+    const res = await app.request("/residents?bbox=4,50,5,52&limit=4");
+    const page = ResidentsPage.parse(await res.json());
+    expect(page.items.map((d) => d.id)).toEqual([1, 2, 3, 4]);
+    expect(page.truncated).toBe(true);
+    const all = ResidentsPage.parse(
+      await (await app.request("/residents?bbox=4,50,5,52&limit=10")).json(),
+    );
+    expect(all.items).toHaveLength(10);
+    expect(all.truncated).toBe(false);
+  });
+
+  test.each(["", "bbox=1,2,3", "bbox=3,2,1,4", "bbox=1,2,3,4&limit=5001", "bbox=1,2,3,4&limit=0"])(
+    "a bad query (%s) gets 400 and never reaches the port",
+    async (q) => {
+      const { app, bboxes } = setup();
+      const res = await app.request(`/residents?${q}`);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "invalid request query" });
+      expect(bboxes).toEqual([]);
+    },
+  );
 });

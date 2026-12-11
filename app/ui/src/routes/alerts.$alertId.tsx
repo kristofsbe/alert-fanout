@@ -2,11 +2,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import {
+  AlertDetail,
   AlertProgress,
   UnreachablePage,
   type ProgressCounts,
 } from "../../../../contracts/alerts.ts";
 import { api, problemOf } from "../api.ts";
+import type { AreaMultiPolygon } from "../area.ts";
+import { ResidentMap } from "../components/ResidentMap.tsx";
 import { CHANNEL_LABEL, COUNTERS } from "../labels.ts";
 import { announcement, attemptsDone, finished, percent, statusText } from "../progress.ts";
 
@@ -14,6 +17,9 @@ export const Route = createFileRoute("/alerts/$alertId")({
   head: () => ({ meta: [{ title: "Alert progress · Alert fan-out" }] }),
   component: AlertPage,
 });
+
+/** Centre of the synthetic town (adapters/db/seed.ts DEFAULT_BBOX), until the area is loaded. */
+const TOWN_CENTER: [number, number] = [4.475, 51.03];
 
 /** Minimum time between two live-region updates while counters move. */
 const ANNOUNCE_EVERY_MS = 5_000;
@@ -53,6 +59,24 @@ function AlertPage() {
     };
   }, [alertId]);
 
+  const [area, setArea] = useState<AreaMultiPolygon | undefined>();
+  useEffect(() => {
+    let closed = false;
+    void api()
+      .alerts[":id"].$get({ param: { id: alertId } })
+      .then(async (res) => {
+        if (res.status !== 200) return;
+        const parsed = AlertDetail.safeParse(await res.json());
+        if (!closed && parsed.success) setArea(parsed.data.area);
+      })
+      .catch(() => {
+        // The progress request above reports an unreachable API.
+      });
+    return () => {
+      closed = true;
+    };
+  }, [alertId]);
+
   useEffect(() => {
     if (progress === undefined) return;
     const done = attemptsDone(progress);
@@ -86,6 +110,7 @@ function AlertPage() {
         {live}
       </div>
       {progress && <Counters progress={progress} />}
+      <AreaMap area={area} />
       {/* Reload the list whenever the number of failed or unknown deliveries changes. */}
       <Unreachable
         alertId={alertId}
@@ -96,6 +121,22 @@ function AlertPage() {
         }
       />
     </div>
+  );
+}
+
+function AreaMap({ area }: { area: AreaMultiPolygon | undefined }) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId}>
+      <h2 id={headingId}>Affected area</h2>
+      <ResidentMap
+        area={area}
+        center={TOWN_CENTER}
+        zoom={12.5}
+        fitArea
+        label="Map of synthetic residents and the affected area"
+      />
+    </section>
   );
 }
 

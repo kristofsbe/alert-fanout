@@ -60,6 +60,23 @@ From receipts only. `null` → `sent` → `delivered | failed`.
 6. Reaper: periodically applies the lease-expiry rows of the attempt table.
 7. Progress: counters sharded per (alert, channel, shard) are updated inside `record_attempt` and `apply_receipt`; the API sums them and streams them over SSE.
 
+## Failures and dead letters
+
+Every work queue (`deliveries.<channel>`, `receipts`) is a quorum queue with a delivery limit (`DEFAULT_DELIVERY_LIMIT`, 10) and its own `<queue>.dlq` (`adapters/broker/topology.ts`). The consumer helper (`adapters/broker/consumer.ts`) splits handler failures in two (`core/failure.ts`):
+
+- **Transient**: a dependency is unreachable or restarting (connection refused or reset, timeouts, Postgres connection errors, SQLSTATE class 08, 57P01-57P03, 53300, serialization and deadlock failures, Valkey socket errors). The message stays un-acked and the handler runs again after a capped exponential backoff (default 250 ms to 15 s). After the hold budget (default 5 min, well under the broker's 30 min consumer timeout) or on shutdown, the message goes back with `basic.nack(requeue=true)`, which RabbitMQ 4.3 does not count as a delivery. An outage of any length therefore dead-letters nothing. Held messages fill the prefetch, so the rest of the queue waits untouched until the dependency is back.
+- **Permanent**: anything else (a bug, a mode mismatch). Requeued with `basic.reject`, which counts, and dead-lettered on the last allowed delivery. A crash mid-handler also counts. The batch handler reports its failed deliveries as one `AggregateError`: transient only if all of them are.
+
+The dispatcher, fan-out and reaper do not consume from a queue. They catch errors, wait and poll again, and a lost lease hands their work to the next poll.
+
+### Redrive
+
+`node app/redrive/main.ts <queue>... [--limit N]` (`<queue>`: `deliveries.sms`, `deliveries.email`, `deliveries.push`, `receipts`, or `all`; env `RABBITMQ_*` or `AMQP_URL`) moves the messages in `<queue>.dlq` back to `<queue>`. In the stack it runs as a one-off task, like the migration.
+
+- When: a DLQ is not empty. Its deliveries stay `queued` (or a receipt is not applied) until the message is processed. Find the cause in the consumer logs (`verdict: "dead_letter"`) and fix it first (deploy the fix, correct `channel_settings` or `PROVIDER_MODE`); otherwise the messages go back to the DLQ after the delivery limit.
+- How: each message is published again to its queue (confirmed) and only then acked on the DLQ. At most the DLQ depth seen at the start is moved, so a message that fails again is not looped. A body that does not parse stays in the DLQ. The tool logs `moved` and `kept` per queue.
+- Why it is safe: a crash between the publish and the ack leaves the message in both queues, and running the tool twice does the same. Both are harmless because the handlers are idempotent per delivery. The batch handler sends only deliveries it can claim from `queued` with a compare-and-set, so a delivery already `accepted`, `failed`, `unknown` or held by another worker is not sent again. A retry after an ambiguous result uses the same delivery key, so in keyed mode the provider deduplicates it, and in unkeyed mode the delivery is `unknown` and never claimed again. `apply_receipt` ignores a receipt id it has already applied.
+
 ## Claim and limits
 
 - Keyed mode: at most one provider acceptance per delivery key, with crashes at either failpoint, redelivery, and duplicate or reordered receipts.

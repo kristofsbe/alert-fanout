@@ -205,6 +205,34 @@ export default defineScenario({
     });
     ctx.assert("unknown top-level field gets 400 (strict object)", extra.status === 400);
 
+    // A bow-tie passes the GeoJSON schema; PostGIS refuses it (CHECK ST_IsValid). Must be 400, not 500.
+    const bowtie = await fetch(`${base}/alerts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        area: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [4.7, 50.87],
+              [4.71, 50.88],
+              [4.71, 50.87],
+              [4.7, 50.88],
+              [4.7, 50.87],
+            ],
+          ],
+        },
+        message: { title: "x", body: "y" },
+        channels: ["sms"],
+      }),
+    });
+    const bowtieBody = (await bowtie.json()) as { issues?: { path: string }[] };
+    ctx.assert(
+      "self-intersecting area gets 400 naming area (database check mapped, not a 500)",
+      bowtie.status === 400 && bowtieBody.issues?.[0]?.path === "area",
+      bowtieBody,
+    );
+
     const wrongType = await fetch(`${base}/alerts`, {
       method: "POST",
       headers: { "content-type": "text/plain" },

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { AlertProgress, UnreachablePage, type ProgressCounts } from "../../contracts/alerts.ts";
 import type { Receipt } from "../../contracts/fake-provider.ts";
-import { createApp, type AlertsPort } from "./app.ts";
+import { InvalidAreaError, createApp, type AlertsPort } from "./app.ts";
 
 const ID = "01900000-0000-7000-8000-000000000001";
 const zero: ProgressCounts = {
@@ -26,7 +26,13 @@ const receipt: Receipt = {
   occurredAt: "2026-12-11T00:00:00.000Z",
 };
 
-function setup(opts: { publish?: (r: Receipt) => Promise<void>; total?: () => number } = {}) {
+function setup(
+  opts: {
+    publish?: (r: Receipt) => Promise<void>;
+    total?: () => number;
+    createAlert?: () => Promise<string>;
+  } = {},
+) {
   const published: Receipt[] = [];
   const items = Array.from({ length: 5 }, (_, i) => ({
     deliveryId: i + 10,
@@ -38,7 +44,7 @@ function setup(opts: { publish?: (r: Receipt) => Promise<void>; total?: () => nu
     outcomeState: null,
   }));
   const alerts: AlertsPort = {
-    createAlert: () => Promise.resolve(ID),
+    createAlert: opts.createAlert ?? (() => Promise.resolve(ID)),
     progress: (id) =>
       Promise.resolve(
         id === ID
@@ -75,6 +81,40 @@ const post = (body: unknown) => ({
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify(body),
+});
+
+describe("POST /alerts", () => {
+  const square = {
+    type: "Polygon",
+    coordinates: [
+      [
+        [4.7, 50.87],
+        [4.71, 50.87],
+        [4.71, 50.88],
+        [4.7, 50.88],
+        [4.7, 50.87],
+      ],
+    ],
+  };
+  const body = { area: square, message: { title: "t", body: "b" }, channels: ["sms"] };
+
+  test("an area the database refuses gets 400 naming area, not 500", async () => {
+    const { app } = setup({ createAlert: () => Promise.reject(new InvalidAreaError()) });
+    const res = await app.request("/alerts", post(body));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "invalid request body",
+      issues: [
+        { path: "area", message: "area must be a valid polygon without self-intersections" },
+      ],
+    });
+  });
+
+  test("any other failure stays a 500", async () => {
+    const { app } = setup({ createAlert: () => Promise.reject(new Error("db down")) });
+    const res = await app.request("/alerts", post(body));
+    expect(res.status).toBe(500);
+  });
 });
 
 describe("POST /receipts/:channel", () => {

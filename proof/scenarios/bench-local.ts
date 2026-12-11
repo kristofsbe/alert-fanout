@@ -59,7 +59,19 @@ export default defineScenario({
   name: "bench-local",
   description:
     "Benchmark driver against the local stack: counts from the database and the provider ledgers agree, no duplicate acceptance, p95 not below the theoretical minimum",
-  covers: ["app/bench/**"],
+  // The whole local stack runs here: every runtime path, the manifests and the lockfile.
+  covers: [
+    "app/**",
+    "adapters/**",
+    "core/**",
+    "contracts/**",
+    "scripts/bench-local.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "compose.yaml",
+    ".node-version",
+  ],
   async run(ctx) {
     const residents = intEnv("BENCH_RESIDENTS", 20_000);
     const quotasText = process.env["BENCH_QUOTAS"] ?? "sms=350/35,email=250/25,push=200/20";

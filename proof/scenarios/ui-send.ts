@@ -156,7 +156,18 @@ export default defineScenario({
   name: "ui-send",
   description:
     "Operator UI in Chromium: draw two parcels, see a 400 shown, send; the UI's final counters equal the progress JSON and a recount, and its paged unreachable list equals the API's",
-  covers: ["app/ui/**"],
+  // The whole local stack runs behind the UI: every runtime path, the manifests and the lockfile.
+  covers: [
+    "app/**",
+    "adapters/**",
+    "core/**",
+    "contracts/**",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "compose.yaml",
+    ".node-version",
+  ],
   async run(ctx) {
     const chromiumPath = chromium.executablePath();
     if (!existsSync(chromiumPath)) {

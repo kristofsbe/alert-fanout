@@ -22,14 +22,23 @@ describe("classifyFailure", () => {
     }
   });
 
-  it("Valkey client connection errors are transient", () => {
+  it("Valkey client connection errors are transient (both .name and Error subclass constructor.name)", () => {
     for (const name of [
       "SocketClosedUnexpectedlyError",
       "ConnectionTimeoutError",
       "ClientOfflineError",
+      "SocketTimeoutError",
+      "DisconnectsClientError",
+      "ReconnectStrategyError",
     ]) {
       expect(classifyFailure(named(name)), name).toBe("transient");
     }
+    class SocketClosedUnexpectedlyError extends Error {}
+    class ClientClosedError extends Error {}
+    const sub = new SocketClosedUnexpectedlyError("Socket closed unexpectedly");
+    expect(sub.name).toBe("Error");
+    expect(classifyFailure(sub)).toBe("transient");
+    expect(classifyFailure(new ClientClosedError("closed"))).toBe("permanent");
   });
 
   it("anything else is permanent", () => {

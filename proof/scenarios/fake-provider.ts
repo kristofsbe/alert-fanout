@@ -1,7 +1,8 @@
 // The fake provider as an oracle: starts `node app/fake-provider/main.ts` for one channel in
 // each mode, with chaos, and a local receipt sink that refuses some first deliveries. Sends a
-// seeded mix of requests (repeats, changed payloads, invalid, concurrent batches), then checks
-// the ledger against what the clients and the sink saw.
+// preamble that forces every response category once (so coverage never depends on the seed),
+// then a seeded mix of requests (repeats, changed payloads, invalid, concurrent batches), then
+// checks the ledger against what the clients and the sink saw.
 import { createServer, type IncomingMessage } from "node:http";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -149,6 +150,77 @@ function plan(ctx: ScenarioContext, mode: ProviderMode): Planned[] {
   return out;
 }
 
+/** No failures and a generous quota: the base for each preamble step. */
+const QUIET: Partial<ChaosConfig> = {
+  failBeforeAccept: 0,
+  failAfterAccept: 0,
+  hangAfterAccept: 0,
+  ratePerSecond: 10_000,
+  burst: 10_000,
+};
+
+type Step = { result: AttemptResult; chaos: Partial<ChaosConfig>; planned: Planned };
+
+/** The preamble's steps for a mode, in order; each forces one response category. */
+function preambleSteps(mode: ProviderMode): Step[] {
+  const req = (n: number, body = "Synthetic test message."): Planned => {
+    const key = deliveryKey(200 + n, mode);
+    const message: SendMessageRequest = {
+      channel: "sms",
+      to: "+32000000000",
+      title: "Test alert",
+      body,
+      clientReference: key,
+    };
+    return { key, headerKey: key, body: message };
+  };
+  const steps: Step[] = [{ result: "accepted", chaos: QUIET, planned: req(1) }];
+  if (mode === "keyed") {
+    steps.push(
+      { result: "replayed", chaos: QUIET, planned: req(1) },
+      { result: "key_conflict", chaos: QUIET, planned: req(1, "Changed synthetic body.") },
+    );
+  }
+  steps.push(
+    { result: "invalid", chaos: QUIET, planned: { ...req(2), headerKey: "not-a-key" } },
+    { result: "failed_before_accept", chaos: { ...QUIET, failBeforeAccept: 1 }, planned: req(3) },
+    { result: "accepted_then_failed", chaos: { ...QUIET, failAfterAccept: 1 }, planned: req(4) },
+    // hangMs (CHAOS) is longer than the client timeout: the client sees a timeout.
+    { result: "accepted_then_hung", chaos: { ...QUIET, hangAfterAccept: 1 }, planned: req(5) },
+    // A bucket of one token that takes 100 s to refill: the first send takes it, the second gets 429.
+    { result: "accepted", chaos: { ...QUIET, ratePerSecond: 0.01, burst: 1 }, planned: req(6) },
+    { result: "rate_limited", chaos: { ...QUIET, ratePerSecond: 0.01, burst: 1 }, planned: req(7) },
+  );
+  return steps;
+}
+
+/**
+ * Forces every response category of the mode at least once, one request per step, with the chaos
+ * for that step set through /v1/_control; then restores CHAOS for the seeded mix. Coverage of the
+ * categories never depends on the seed or on timing.
+ */
+async function preamble(ctx: ScenarioContext, base: string, mode: ProviderMode) {
+  const client = hc<FakeProviderApp>(base);
+  const steps = preambleSteps(mode);
+  const seen: Seen[] = [];
+  for (const s of steps) {
+    const res = await client.v1._control.$post({ json: { chaos: s.chaos } });
+    if (res.status !== 200) throw new Error(`control ${res.status}`);
+    seen.push(await sendOne(base, s.planned));
+  }
+  const restored = await client.v1._control.$post({ json: { chaos: CHAOS } });
+  if (restored.status !== 200) throw new Error(`control ${restored.status}`);
+  const ledger = Ledger.parse(await (await client.v1.ledger.$get()).json());
+  const got = ledger.attempts.map((a) => a.result);
+  ctx.assert(
+    `[${mode}] the preamble forces each response category: ledger results and client statuses are exactly the planned ones`,
+    JSON.stringify(got) === JSON.stringify(steps.map((s) => s.result)) &&
+      steps.every((s, i) => seen[i]?.status === EXPECTED[s.result]),
+    { planned: steps.map((s) => s.result), ledger: got, statuses: seen.map((v) => v.status) },
+  );
+  return { requests: steps.map((s) => s.planned), seen };
+}
+
 async function sendOne(base: string, p: Planned): Promise<Seen> {
   try {
     const res = await fetch(`${base}/v1/messages`, {
@@ -224,12 +296,15 @@ async function runMode(
 
   await client.v1._control.$post({ json: { receiptsPaused: true } });
 
-  // Send: a first burst over the quota, then concurrent batches of 8.
-  const requests = plan(ctx, mode);
-  const seen: Seen[] = [];
+  // Send: the preamble (every category once), then the seeded mix: a first burst over the
+  // quota, then concurrent batches of 8.
+  const pre = await ctx.time(`${mode}-preamble`, () => preamble(ctx, base, mode));
+  const mix = plan(ctx, mode);
+  const requests = [...pre.requests, ...mix];
+  const seen: Seen[] = [...pre.seen];
   await ctx.time(`${mode}-send`, async () => {
-    const batches = [requests.slice(0, 30)];
-    for (let i = 30; i < requests.length; i += 8) batches.push(requests.slice(i, i + 8));
+    const batches = [mix.slice(0, 30)];
+    for (let i = 30; i < mix.length; i += 8) batches.push(mix.slice(i, i + 8));
     for (const b of batches) seen.push(...(await Promise.all(b.map((r) => sendOne(base, r)))));
   });
 

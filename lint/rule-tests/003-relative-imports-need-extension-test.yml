@@ -3,6 +3,7 @@ valid:
   - 'export const composeFile = resolve(import.meta.dirname, "../../compose.yaml");'
   - 'export function f(): string { return "./not-a-module"; }'
   - 'import { a } from "./a.ts";'
+  - 'import { Route } from "./routes/index.tsx";'
   - 'import data from "../fixtures/area.json" with { type: "json" };'
   - 'import { Hono } from "hono";'
   - 'import { readFileSync } from "node:fs";'

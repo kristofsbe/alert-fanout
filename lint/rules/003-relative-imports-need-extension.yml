@@ -1,8 +1,9 @@
 # Cause: Node 26 type stripping resolves files exactly; it ignores tsconfig paths and adds no extensions.
+# .tsx: the operator UI (app/ui) imports its components with it; Vite bundles those, Node never loads them.
 id: relative-imports-need-extension
 language: TypeScript
 severity: error
-message: Node runs these files directly. Relative imports need the .ts (or .json) extension; no path aliases.
+message: Node runs these files directly. Relative imports need the .ts (.tsx in app/ui, or .json) extension; no path aliases.
 rule:
   kind: string
   all:
@@ -16,5 +17,5 @@ rule:
     - any:
         - all:
             - regex: "^['\"]\\.\\.?/"
-            - not: { regex: "\\.(ts|json)['\"]$" }
+            - not: { regex: "\\.(ts|tsx|json)['\"]$" }
         - regex: '^[''"](@/|~/)'

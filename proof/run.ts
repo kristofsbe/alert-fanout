@@ -282,14 +282,13 @@ const results: Summary[] = [];
 const names = inventory();
 const scenarios = new Map<string, Scenario>();
 for (const name of names) {
-  // Remove any earlier result for this SHA and seed before the scenario can run (or fail to load).
-  rmSync(outDirFor(info.sha, name, seed), { recursive: true, force: true });
   try {
     scenarios.set(name, await importScenario(name));
   } catch (err) {
     const msg = `import failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`;
     console.error(`proof ${name}: ${msg}`);
     const summary = failedSummary(name, info, msg);
+    rmSync(outDirFor(info.sha, name, seed), { recursive: true, force: true });
     writeSummary(outDirFor(info.sha, name, seed), summary);
     results.push(summary);
   }
@@ -336,6 +335,8 @@ process.on("exit", () => {
 });
 for (const s of selected) {
   current = s.name;
+  // Remove an earlier result for this SHA and seed; other scenarios' results stay.
+  rmSync(outDirFor(info.sha, s.name, seed), { recursive: true, force: true });
   results.push(await runOne(s, info));
   current = undefined;
 }

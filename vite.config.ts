@@ -6,6 +6,8 @@ const generated = [
   "lint/canaries/**",
   "lint/rule-tests/**",
   ".tools/**",
+  // Written by the TanStack Router plugin on every UI dev/build run.
+  "app/ui/src/routeTree.gen.ts",
 ];
 
 export default defineConfig({
@@ -15,6 +17,27 @@ export default defineConfig({
       typeAware: true,
       typeCheck: true,
     },
+    overrides: [
+      {
+        // The operator UI: React hook rules and accessibility checks on the JSX.
+        files: ["app/ui/**/*.tsx"],
+        plugins: ["react", "jsx-a11y"],
+        rules: {
+          "react/rules-of-hooks": "error",
+          "react/exhaustive-deps": "error",
+          "react/jsx-key": "error",
+          "jsx-a11y/label-has-associated-control": "error",
+          "jsx-a11y/control-has-associated-label": "error",
+          "jsx-a11y/no-autofocus": "error",
+          "jsx-a11y/no-noninteractive-tabindex": "error",
+          "jsx-a11y/aria-props": "error",
+          "jsx-a11y/aria-role": "error",
+          "jsx-a11y/role-has-required-aria-props": "error",
+          "jsx-a11y/html-has-lang": "error",
+          "jsx-a11y/heading-has-content": "error",
+        },
+      },
+    ],
   },
   fmt: {
     ignorePatterns: [...generated, "pnpm-lock.yaml"],
@@ -48,6 +71,8 @@ export default defineConfig({
         command: [
           "vp check --deny-warnings",
           "tsc -p tsconfig.json",
+          // The operator UI: DOM + JSX, bundler resolution (its own tsconfig).
+          "tsc -p app/ui/tsconfig.json",
           "vp test run --project unit",
           "node lint/check.ts",
           "node spec/check.ts",
@@ -71,6 +96,20 @@ export default defineConfig({
       },
       "proof:pack": {
         command: "node scripts/proof-pack.ts",
+        cache: false,
+      },
+      // Operator UI against a local API (API_URL, default http://127.0.0.1:3000) on
+      // http://localhost:4173. A production build plus `vite preview`: TanStack Start's dev server
+      // needs a React Refresh plugin (@vitejs/plugin-react), which is not a dependency.
+      "ui:dev": {
+        command: ["vp build", "vp preview"],
+        // TanStack Start's preview server finds the build relative to the working directory.
+        cwd: "app/ui",
+        cache: false,
+      },
+      "ui:build": {
+        command: "vp build",
+        cwd: "app/ui",
         cache: false,
       },
       tools: {

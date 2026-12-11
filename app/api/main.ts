@@ -1,6 +1,6 @@
 // API entry point: `node app/api/main.ts`.
 // Env: PORT, PG* (or DATABASE_URL), RABBITMQ_ENDPOINT + RABBITMQ_USERNAME/PASSWORD (or AMQP_URL),
-// PROGRESS_INTERVAL_MS, DB_POOL.
+// PROGRESS_INTERVAL_MS, DB_POOL, OTEL_SPANS_FILE (optional: app/telemetry.ts).
 import { serve } from "@hono/node-server";
 import { z } from "zod";
 import { createBrokerPublisher } from "../../adapters/broker/publisher.ts";
@@ -14,11 +14,13 @@ import {
 } from "../../adapters/db/repo.ts";
 import { amqpUrl, databaseUrl, intVar, parseEnv } from "../config.ts";
 import { createLog, errorFields, openBroker, openDb, runMain, untilAborted } from "../runtime.ts";
+import { inSpan, startTracing } from "../telemetry.ts";
 import { InvalidAreaError, createApp } from "./app.ts";
 
 const log = createLog("api");
 
 runMain(log, async (s) => {
+  startTracing("api");
   const env = parseEnv(
     z.object({
       PORT: intVar(3000, 0, 65_535),
@@ -34,17 +36,23 @@ runMain(log, async (s) => {
 
   const app = createApp({
     alerts: {
-      async createAlert(input) {
-        try {
-          return await createAlert(sql, input);
-        } catch (err) {
-          // CHECK alerts_area_valid (ST_IsValid): a GeoJSON shape Zod accepts but PostGIS refuses.
-          const pg = err as { code?: unknown; constraint_name?: unknown };
-          if (pg.code === "23514" && pg.constraint_name === "alerts_area_valid")
-            throw new InvalidAreaError();
-          throw err;
-        }
-      },
+      // The alert's trace starts here; its traceparent is stored with the alert.
+      createAlert: (input) =>
+        inSpan("POST /alerts", { kind: "server" }, async (span) => {
+          try {
+            const alertId = await createAlert(sql, input, {
+              traceParent: span.headers["traceparent"],
+            });
+            span.setAttributes({ "alert.id": alertId, "alert.channels": input.channels });
+            return alertId;
+          } catch (err) {
+            // CHECK alerts_area_valid (ST_IsValid): a GeoJSON shape Zod accepts but PostGIS refuses.
+            const pg = err as { code?: unknown; constraint_name?: unknown };
+            if (pg.code === "23514" && pg.constraint_name === "alerts_area_valid")
+              throw new InvalidAreaError();
+            throw err;
+          }
+        }),
       async progress(alertId) {
         if (!(await alertExists(sql, alertId))) return undefined;
         return readProgress(sql, alertId);

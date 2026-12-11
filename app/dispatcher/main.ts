@@ -3,10 +3,12 @@
 // and marks it published only after the confirm. A failed publish leaves the batch to be claimed
 // again when its lease expires; a crash after the confirm republishes it, which is harmless.
 // Env: PG* (or DATABASE_URL), RABBITMQ_* (or AMQP_URL), DISPATCH_LIMIT, DISPATCH_LEASE_MS,
-// PUBLISH_TIMEOUT_MS, POLL_MS, FAILPOINT=after_broker_confirm, FAILPOINT_AT.
+// PUBLISH_TIMEOUT_MS, POLL_MS, FAILPOINT=after_broker_confirm, FAILPOINT_AT, OTEL_SPANS_FILE
+// (optional: a span per published batch in the alert's trace; its context goes in the message
+// headers).
 import { z } from "zod";
 import { createBrokerPublisher } from "../../adapters/broker/publisher.ts";
-import { claimBatches, markBatchPublished } from "../../adapters/db/repo.ts";
+import { alertTraceParent, claimBatches, markBatchPublished } from "../../adapters/db/repo.ts";
 import { amqpUrl, databaseUrl, Failpoint, intVar, parseEnv } from "../config.ts";
 import {
   createLog,
@@ -18,10 +20,12 @@ import {
   runMain,
   sleep,
 } from "../runtime.ts";
+import { startSpan, startTracing, traceHeadersOf, tracingEnabled } from "../telemetry.ts";
 
 const log = createLog("dispatcher");
 
 runMain(log, async (s) => {
+  startTracing("dispatcher");
   const env = parseEnv(
     z.object({
       DISPATCH_LIMIT: intVar(50),
@@ -57,15 +61,27 @@ runMain(log, async (s) => {
     }
     // Finish every claimed batch even when stopping: each takes one confirm round trip.
     for (const b of batches) {
+      const span = startSpan("publish batch", {
+        kind: "producer",
+        parent: tracingEnabled()
+          ? traceHeadersOf({
+              traceparent: await alertTraceParent(sql, b.alertId).catch(() => null),
+            })
+          : undefined,
+        attributes: { "alert.id": b.alertId, "batch.id": b.id, "batch.channel": b.channel },
+      });
       try {
         await publisher.publishBatch(
           { batchId: b.id, alertId: b.alertId, channel: b.channel },
-          { timeoutMs: env.PUBLISH_TIMEOUT_MS, afterConfirm },
+          { timeoutMs: env.PUBLISH_TIMEOUT_MS, afterConfirm, headers: span.headers },
         );
         const marked = await markBatchPublished(sql, { batchId: b.id, owner });
         log("batch published", { batchId: b.id, channel: b.channel, origin: b.origin, marked });
       } catch (e) {
+        span.fail(e);
         log("publish failed", { batchId: b.id, ...errorFields(e) });
+      } finally {
+        span.end();
       }
     }
   }

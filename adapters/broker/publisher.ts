@@ -20,6 +20,8 @@ export type PublishOptions = {
   readonly timeoutMs?: number;
   /** Failpoint hook: runs after the confirm and before the promise resolves. */
   readonly afterConfirm?: () => void | Promise<void>;
+  /** Message headers (trace context), passed to the consumer's handler. */
+  readonly headers?: Readonly<Record<string, string>>;
 };
 
 export type PublishTarget = { readonly exchange?: string; readonly routingKey: string };
@@ -92,6 +94,7 @@ export function createBrokerPublisher(
             durable: true,
             contentType: "application/json",
             messageId,
+            ...(options.headers === undefined ? {} : { headers: { ...options.headers } }),
           },
           body,
         );

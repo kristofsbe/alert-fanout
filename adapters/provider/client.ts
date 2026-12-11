@@ -47,7 +47,11 @@ export type ProviderClient = {
   send(
     key: DeliveryIdempotencyKey,
     message: ProviderMessage,
-    options: { readonly timeoutMs: number },
+    options: {
+      readonly timeoutMs: number;
+      /** Extra request headers (trace context); they cannot replace the key or the mode. */
+      readonly headers?: Readonly<Record<string, string>>;
+    },
   ): Promise<ProviderSend>;
   /** Throws ProviderUnavailableError unless a contract health body arrives in time. */
   info(options: { readonly timeoutMs: number }): Promise<ProviderInfo>;
@@ -129,7 +133,7 @@ export function createProviderClient(opts: ProviderClientOptions): ProviderClien
       return { channel: health.data.channel, mode: health.data.mode };
     },
 
-    async send(key, message, { timeoutMs }) {
+    async send(key, message, { timeoutMs, headers = {} }) {
       const request: SendMessageRequest = { ...message, clientReference: key };
       const controller = new AbortController();
       let timer: NodeJS.Timeout | undefined;
@@ -146,6 +150,7 @@ export function createProviderClient(opts: ProviderClientOptions): ProviderClien
         const res = await doFetch(url, {
           method: "POST",
           headers: {
+            ...headers,
             "content-type": "application/json",
             "idempotency-key": key,
             [EXPECTED_MODE_HEADER]: opts.expectedMode,

@@ -210,6 +210,19 @@ describe("the key", () => {
     expect(seen[0]?.headers.get(EXPECTED_MODE_HEADER)).toBe("unkeyed");
   });
 
+  test("trace headers go along as HTTP headers and cannot replace the key or the mode", async () => {
+    const { client, seen } = setup("keyed");
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const r = await client.send(key(9), message(), {
+      ...TIMEOUT,
+      headers: { traceparent, "idempotency-key": "x", [EXPECTED_MODE_HEADER]: "unkeyed" },
+    });
+    expect(r.result).toMatchObject({ kind: "response", status: 202 });
+    expect(seen[0]?.headers.get("traceparent")).toBe(traceparent);
+    expect(seen[0]?.headers.get("idempotency-key")).toBe(key(9));
+    expect(seen[0]?.headers.get(EXPECTED_MODE_HEADER)).toBe("keyed");
+  });
+
   test("a plain string is not a key", async () => {
     const { client } = setup();
     // @ts-expect-error send() takes only a DeliveryIdempotencyKey, never a plain string

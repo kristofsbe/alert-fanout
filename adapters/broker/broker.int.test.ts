@@ -1,5 +1,6 @@
-// Publisher confirms, mandatory returns, redelivery up to the delivery limit, and ack only after
-// the handler, against a real RabbitMQ 4.3 (the image compose.yaml pins).
+// Publisher confirms, mandatory returns, redelivery up to the delivery limit, transient failures
+// held and released without spending deliveries, and ack only after the handler, against a real
+// RabbitMQ 4.3 (the image compose.yaml pins).
 import type { Connection } from "rabbitmq-client";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { consumeBatches, consumeReceipts } from "./consumer.ts";
@@ -133,6 +134,57 @@ describe("consumer", () => {
     // RabbitMQ 4.3 counts the return caused by the dead connection.
     expect(seen).toEqual([{ body: batch(20, "push"), redelivered: true, deliveryCount: 1 }]);
     expect(await depth(dlqOf(DELIVERY_QUEUES.push))).toBe(0);
+  });
+
+  test("a transient failure is retried and released without spending a delivery", async () => {
+    const refused = () =>
+      Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    const counts: number[] = [];
+    const verdicts: (string | null)[] = [];
+    const consumer = consumeBatches(conn, "sms", {
+      prefetch: 1,
+      deliveryLimit: LIMIT,
+      // Short hold budget: several releases (basic.nack) before the handler succeeds.
+      transient: { baseMs: 1, capMs: 10, maxHoldMs: 30 },
+      handler: async ({ deliveryCount }) => {
+        counts.push(deliveryCount);
+        if (counts.length < 6 * LIMIT) throw refused();
+      },
+      onError: (_e, verdict) => verdicts.push(verdict),
+    });
+    await publisher.publishBatch(batch(40, "sms"));
+    await waitFor(() => counts.length === 6 * LIMIT);
+    await waitFor(async () => (await depth(DELIVERY_QUEUES.sms)) === 0);
+    await consumer.close();
+    // RabbitMQ 4.3 does not count a basic.nack(requeue=true) in x-delivery-count.
+    expect(new Set(counts)).toEqual(new Set([0]));
+    expect(verdicts).toContain("retry");
+    expect(verdicts).toContain("release");
+    expect(verdicts.filter((v) => v !== "retry" && v !== "release")).toEqual([]);
+    expect(await depth(dlqOf(DELIVERY_QUEUES.sms))).toBe(0);
+  });
+
+  test("close() releases a held message at once, uncounted", async () => {
+    let calls = 0;
+    const consumer = consumeBatches(conn, "sms", {
+      prefetch: 1,
+      deliveryLimit: LIMIT,
+      transient: { baseMs: 60_000, capMs: 60_000, maxHoldMs: 600_000 },
+      rng: () => 0.99,
+      handler: async () => {
+        calls += 1;
+        throw Object.assign(new Error("socket closed"), { name: "SocketClosedUnexpectedlyError" });
+      },
+    });
+    await publisher.publishBatch(batch(41, "sms"));
+    await waitFor(() => calls === 1);
+    const started = Date.now();
+    await consumer.close();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    const back = await conn.basicGet({ queue: DELIVERY_QUEUES.sms, noAck: true });
+    expect(back?.body).toEqual(batch(41, "sms"));
+    expect(back?.headers?.["x-delivery-count"] ?? 0).toBe(0);
+    expect(calls).toBe(1);
   });
 
   test("an unparseable body goes to the DLQ without reaching the handler", async () => {

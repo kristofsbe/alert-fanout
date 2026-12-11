@@ -85,7 +85,8 @@ function deliveryCountOf(msg: AsyncMessage): number {
   return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
 
-function decode(msg: AsyncMessage): unknown {
+/** The message body as JSON (rabbitmq-client parses application/json bodies itself). */
+export function decode(msg: { readonly body: unknown }): unknown {
   const b: unknown = msg.body;
   if (Buffer.isBuffer(b)) return JSON.parse(b.toString("utf8"));
   if (typeof b === "string") return JSON.parse(b);

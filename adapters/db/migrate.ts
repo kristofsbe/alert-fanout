@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { createDb, type Db } from "./client.ts";
+import { createDb, type Db, type Queryable } from "./client.ts";
 
 export const MIGRATIONS_DIR = resolve(import.meta.dirname, "migrations");
 const LOCAL_APP_PASSWORD = "local-only";
@@ -81,6 +81,36 @@ export async function migrate(sql: Db, options: MigrateOptions = {}): Promise<st
   return applied;
 }
 
+const CHANNELS = ["sms", "email", "push"] as const;
+const MODES = ["keyed", "unkeyed"] as const;
+export type ChannelModes = Partial<Record<(typeof CHANNELS)[number], (typeof MODES)[number]>>;
+
+/** Parses `sms=keyed,email=unkeyed,push=keyed`; throws on an unknown channel or mode. */
+export function parseChannelModes(text: string): ChannelModes {
+  const out: ChannelModes = {};
+  for (const part of text
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean)) {
+    const [channel, mode, ...rest] = part.split("=").map((p) => p.trim());
+    const ch = CHANNELS.find((c) => c === channel);
+    const md = MODES.find((m) => m === mode);
+    if (!ch || !md || rest.length > 0) throw new Error(`CHANNEL_MODES: bad entry "${part}"`);
+    out[ch] = md;
+  }
+  return out;
+}
+
+/**
+ * Sets each channel's delivery mode. It must match the provider behind the channel (workers
+ * refuse to start otherwise); alerts freeze the mode when they are created.
+ */
+export async function setChannelModes(sql: Queryable, modes: ChannelModes): Promise<void> {
+  for (const [channel, mode] of Object.entries(modes)) {
+    await sql`update channel_settings set mode = ${mode}::delivery_mode where channel = ${channel}::channel`;
+  }
+}
+
 if (import.meta.main) {
   const url = process.env["DATABASE_URL"];
   if (!url) {
@@ -92,6 +122,13 @@ if (import.meta.main) {
     const password = process.env["AF_APP_PASSWORD"];
     const applied = await migrate(sql, password === undefined ? {} : { appPassword: password });
     console.log(applied.length ? `applied ${applied.join(", ")}` : "schema up to date");
+    // Deploy-time configuration: CHANNEL_MODES="sms=keyed,email=unkeyed,push=keyed".
+    const modes = process.env["CHANNEL_MODES"];
+    if (modes !== undefined) {
+      const parsed = parseChannelModes(modes);
+      await setChannelModes(sql, parsed);
+      console.log(`channel modes: ${JSON.stringify(parsed)}`);
+    }
   } finally {
     await sql.end();
   }

@@ -66,7 +66,7 @@ Wired later as `vp run bench:up` → `vp run bench` → `vp run bench:down`. Und
 1. `terraform init`, then `terraform apply -target=aws_ecr_repository.app` with `operator_cidr` and `image_tag` set (for example in an untracked `*.tfvars` file, which is gitignored).
 2. Build the image and push it to `ecr_repository_url:image_tag`.
 3. `terraform apply` for the rest. The services start once the image exists.
-4. Run the migration and the benchmark (still to be wired: the database is private, so a migration runs inside the VPC, for example as a one-off `aws ecs run-task` with the `task_subnet_ids` and `task_security_group_id` outputs).
+4. Run the migration and the benchmark (still to be wired: the database is private, so a migration runs inside the VPC, for example as a one-off `aws ecs run-task` with the `task_subnet_ids` and `task_security_group_id` outputs). The migration sets each channel's mode with `CHANNEL_MODES=sms=keyed,email=unkeyed,push=keyed`; it must match the fake providers and the workers' `PROVIDER_MODE`, or the workers refuse to start.
 5. `terraform destroy`.
 6. Leftover check (documented, not run here):
 

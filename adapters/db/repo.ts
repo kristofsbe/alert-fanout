@@ -127,6 +127,8 @@ export type CreateAlertOptions = {
   /** Per channel; defaults come from channel_settings. */
   modes?: Partial<Record<Channel, ProviderMode>>;
   maxAttempts?: Partial<Record<Channel, number>>;
+  /** W3C traceparent of the creating request (app/telemetry.ts); stored on the alert. */
+  traceParent?: string | undefined;
 };
 
 /** Inserts the alert (area frozen as MultiPolygon), its channels and its fan-out job atomically. */
@@ -137,10 +139,11 @@ export async function createAlert(
 ): Promise<string> {
   const rows = await sql<{ id: string }[]>`
     with a as (
-      insert into alerts (area, title, body, channels)
+      insert into alerts (area, title, body, channels, trace_parent)
       values (
         ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(${JSON.stringify(input.area)}::text), 4326)),
-        ${input.message.title}, ${input.message.body}, ${input.channels}::channel[])
+        ${input.message.title}, ${input.message.body}, ${input.channels}::channel[],
+        ${options.traceParent ?? null})
       returning id, channels
     ), ac as (
       insert into alert_channels (alert_id, channel, mode, max_attempts)
@@ -154,6 +157,13 @@ export async function createAlert(
     )
     select id from a`;
   return one(rows, "createAlert").id;
+}
+
+/** The alert's stored traceparent; null when it was created without tracing (or is missing). */
+export async function alertTraceParent(sql: Queryable, alertId: string): Promise<string | null> {
+  const rows = await sql<{ trace_parent: string | null }[]>`
+    select trace_parent from alerts where id = ${alertId}`;
+  return rows[0]?.trace_parent ?? null;
 }
 
 export async function claimFanoutJobs(

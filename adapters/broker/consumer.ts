@@ -46,6 +46,8 @@ export type Delivery<T> = {
   /** Earlier unsuccessful deliveries of this message (`x-delivery-count`, 0 on the first). */
   readonly deliveryCount: number;
   readonly redelivered: boolean;
+  /** The message headers (the publisher's, e.g. trace context, plus the broker's). */
+  readonly headers: Readonly<Record<string, unknown>>;
 };
 
 /**
@@ -122,7 +124,12 @@ export function startConsumer<T>(conn: Connection, opts: ConsumerOptions<T>): Co
       const heldSince = Date.now();
       for (let failures = 1; ; failures++) {
         try {
-          await opts.handler({ body, deliveryCount, redelivered: msg.redelivered });
+          await opts.handler({
+            body,
+            deliveryCount,
+            redelivered: msg.redelivered,
+            headers: msg.headers ?? {},
+          });
           return ConsumerStatus.ACK;
         } catch (e) {
           if (classifyFailure(e) === "permanent") {

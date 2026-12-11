@@ -5,6 +5,7 @@ import { SQUARE, insertResidents, insertResidentsInSquare, recount } from "./fix
 import { loadMigrations, migrate } from "./migrate.ts";
 import {
   FANOUT_LEASE_LOST,
+  alertTraceParent,
   claimDelivery,
   claimFanoutJobs,
   createAlert,
@@ -91,6 +92,25 @@ describe("af_app privileges", () => {
         select has_column_privilege('af_app', 'deliveries', ${col}, 'UPDATE') as ok`;
       expect(row?.ok, col).toBe(false);
     }
+  });
+
+  test("af_app stores an alert's traceparent but cannot change it; a malformed one is refused", async () => {
+    const traceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const traced = await createAlert(
+      db.app,
+      { area: SQUARE, message, channels: ["sms"] },
+      { traceParent },
+    );
+    expect(await alertTraceParent(db.app, traced)).toBe(traceParent);
+    expect(await alertTraceParent(db.app, alertId)).toBeNull();
+    expect(await sqlState(db.app`update alerts set trace_parent = null where id = ${traced}`)).toBe(
+      "42501",
+    );
+    expect(
+      await sqlState(
+        createAlert(db.app, { area: SQUARE, message, channels: ["sms"] }, { traceParent: "x" }),
+      ),
+    ).toBe("23514");
   });
 
   test("updating attempt, outcome or counter columns fails with insufficient_privilege", async () => {

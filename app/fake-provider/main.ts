@@ -1,10 +1,12 @@
 // Real Node 26 entry point: `node app/fake-provider/main.ts`, one process per channel.
 // Env: PORT, CHANNEL (sms|email|push), MODE (keyed|unkeyed), SEED (integer),
-// RECEIPT_URL (optional), CHAOS_JSON (optional, partial ChaosConfig as JSON). Logs JSON lines.
+// RECEIPT_URL (optional), CHAOS_JSON (optional, partial ChaosConfig as JSON), OTEL_SPANS_FILE
+// (optional: a span per POST /v1/messages, a child of the request's traceparent). Logs JSON lines.
 import { serve } from "@hono/node-server";
 import { z } from "zod";
 import { Channel } from "../../contracts/alerts.ts";
 import { ControlRequest, ProviderMode } from "../../contracts/fake-provider.ts";
+import { startSpan, startTracing, traceHeadersOf } from "../telemetry.ts";
 import { createFakeProvider } from "./app.ts";
 import { DEFAULT_CHAOS, mergeChaos } from "./ledger.ts";
 
@@ -68,7 +70,28 @@ const provider = createFakeProvider({
 });
 provider.receipts.start();
 
-const server = serve({ fetch: provider.app.fetch, port: env.PORT }, (info) => {
+/** Each send request in the sender's trace, with the status it answered. */
+async function tracedFetch(req: Request): Promise<Response> {
+  if (req.method !== "POST" || new URL(req.url).pathname !== "/v1/messages") {
+    return provider.app.fetch(req);
+  }
+  const span = startSpan("POST /v1/messages", {
+    kind: "server",
+    parent: traceHeadersOf(req.headers),
+    attributes: { "provider.channel": env.CHANNEL, "provider.mode": env.MODE },
+  });
+  try {
+    const res = await provider.app.fetch(req);
+    span.setAttributes({ "http.response.status_code": res.status });
+    return res;
+  } finally {
+    span.end();
+  }
+}
+
+const tracing = startTracing(`fake-provider-${env.CHANNEL}`);
+const fetchHandler = tracing ? tracedFetch : provider.app.fetch;
+const server = serve({ fetch: fetchHandler, port: env.PORT }, (info) => {
   log({
     msg: "fake provider listening",
     port: info.port,

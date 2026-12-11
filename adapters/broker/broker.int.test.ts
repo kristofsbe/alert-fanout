@@ -187,6 +187,22 @@ describe("consumer", () => {
     expect(calls).toBe(1);
   });
 
+  test("headers given to the publisher reach the handler (trace context)", async () => {
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    const seen: Readonly<Record<string, unknown>>[] = [];
+    const consumer = consumeBatches(conn, "push", {
+      prefetch: 1,
+      deliveryLimit: LIMIT,
+      handler: async ({ headers }) => {
+        seen.push(headers);
+      },
+    });
+    await publisher.publishBatch(batch(50, "push"), { headers: { traceparent } });
+    await waitFor(() => seen.length === 1);
+    await consumer.close();
+    expect(seen[0]?.["traceparent"]).toBe(traceparent);
+  });
+
   test("an unparseable body goes to the DLQ without reaching the handler", async () => {
     let calls = 0;
     const consumer = consumeReceipts(conn, {

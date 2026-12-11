@@ -9,7 +9,8 @@
 // channel_settings disagrees, never sends an alert that froze another mode, and stops with exit 1
 // if the provider refuses a send with 412 mode_mismatch), PROVIDER_CHECK_WAIT_MS (how long the
 // startup check waits for an unreachable provider), FAILPOINT=after_provider_accept, FAILPOINT_AT,
-// RECORD_DELAY_MS (proof only).
+// RECORD_DELAY_MS (proof only), OTEL_SPANS_FILE (optional: a span per batch and per provider send
+// in the alert's trace, continued from the message headers).
 import { z } from "zod";
 import { consumeBatches } from "../../adapters/broker/consumer.ts";
 import { DEFAULT_DELIVERY_LIMIT } from "../../adapters/broker/topology.ts";
@@ -40,6 +41,7 @@ import {
   runMain,
   untilAborted,
 } from "../runtime.ts";
+import { startTracing, traceHeadersOf } from "../telemetry.ts";
 import { assertModeMatches, createBatchHandler } from "./batch.ts";
 import { checkProvider } from "./provider-check.ts";
 
@@ -55,6 +57,7 @@ const log = createLog(role);
 
 runMain(log, async (s) => {
   const ch: Channel = channel ?? workerChannel(); // throws ConfigError with the variable name
+  startTracing(role);
   const env = parseEnv(
     z.object({
       QUOTA_RATE_PER_SECOND: z.coerce.number().positive().default(100),
@@ -135,7 +138,7 @@ runMain(log, async (s) => {
   const consumer = consumeBatches(conn, ch, {
     prefetch: env.WORKER_PREFETCH,
     deliveryLimit: DEFAULT_DELIVERY_LIMIT,
-    handler: ({ body }) => handler(body),
+    handler: ({ body, headers }) => handler(body, traceHeadersOf(headers)),
     onError: (e, verdict) => log("batch handler error", { verdict, ...errorFields(e) }),
   });
   log("worker started", {

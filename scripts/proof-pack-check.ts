@@ -19,7 +19,7 @@ export type FoundResult = { dir: string; summary: PackSummary; files: string[] }
 
 /** Files a scenario must leave next to its summary.json for the pack to be worth publishing. */
 export const REQUIRED_ARTIFACTS: Record<string, (string | RegExp)[]> = {
-  "alert-send": ["counts.json", /^ledger-.+\.json$/],
+  "alert-send": ["counts.json", /^ledger-.+\.json$/, "trace.json"],
   "crash-worker": ["counts.json"],
   "crash-dispatcher": ["counts.json"],
   "receipt-chaos": ["counts.json"],

@@ -34,6 +34,7 @@ import { parseDeliveryKey } from "../../core/key.ts";
 import { classifyProviderResult } from "../../core/provider-result.ts";
 import type { Log } from "../runtime.ts";
 import { sleep } from "../runtime.ts";
+import { inSpan, startSpan, type TraceHeaders } from "../telemetry.ts";
 import { attemptWrite, describeResult, type AttemptWrite } from "./attempt.ts";
 
 export type WorkerDeps = {
@@ -92,54 +93,72 @@ export function assertModeMatches(
   }
 }
 
-export function createBatchHandler(d: WorkerDeps): (msg: BatchMessage) => Promise<void> {
-  return async (msg) => {
-    if (msg.channel !== d.channel) throw new Error(`batch ${msg.batchId} is for ${msg.channel}`);
-    const frozen = await alertChannelMode(d.sql, msg.alertId, d.channel);
-    if (frozen !== d.providerMode) {
-      d.log("mode mismatch: batch not sent", {
-        batchId: msg.batchId,
-        alertId: msg.alertId,
-        alertMode: frozen ?? null,
-        providerMode: d.providerMode,
-      });
-      throw new ModeMismatchError(
-        `batch ${msg.batchId}: alert mode ${frozen ?? "missing"}, provider mode ${d.providerMode}`,
-      );
-    }
-    const ids = await queuedDeliveryIds(d.sql, msg.batchId);
-    if (ids.length === 0) {
-      d.log("batch has nothing to claim", { batchId: msg.batchId });
-      return;
-    }
-    const results = await Promise.allSettled(ids.map((id) => d.limit(() => deliver(d, id))));
-    const byState: Record<string, number> = {};
-    const reasons: unknown[] = [];
-    let attempts = 0;
-    for (const r of results) {
-      if (r.status === "rejected") {
-        reasons.push(r.reason);
-        d.log("delivery error", { batchId: msg.batchId, error: String(r.reason) });
-        continue;
-      }
-      attempts += r.value.attempts;
-      const k = r.value.mine ? r.value.state : `lost:${r.value.state}`;
-      byState[k] = (byState[k] ?? 0) + 1;
-    }
-    const errors = reasons.length;
-    d.log("batch done", { batchId: msg.batchId, queued: ids.length, attempts, byState, errors });
-    const leftQueued = results.some(
-      (r) => r.status === "fulfilled" && r.value.mine && r.value.state === "queued",
+/** `trace`: the trace context from the message headers; each batch and send gets a span in it. */
+export function createBatchHandler(
+  d: WorkerDeps,
+): (msg: BatchMessage, trace?: TraceHeaders) => Promise<void> {
+  return (msg, trace) =>
+    inSpan(
+      "process batch",
+      {
+        kind: "consumer",
+        parent: trace,
+        attributes: {
+          "alert.id": msg.alertId,
+          "batch.id": msg.batchId,
+          "batch.channel": msg.channel,
+        },
+      },
+      (span) => handleBatch(d, msg, span.headers),
     );
-    if (errors > 0 || leftQueued) {
-      // Not every delivery is settled: the batch runs again (held and retried in-process if
-      // every error is transient, else redelivered); queued ones are claimed again, sending ones
-      // wait for their lease to expire. The delivery errors go along so the consumer can tell a
-      // database outage from a bug.
-      const message = `batch ${msg.batchId} not settled (errors ${errors}, queued ${leftQueued})`;
-      throw leftQueued ? new Error(message) : new AggregateError(reasons, message);
+}
+
+async function handleBatch(d: WorkerDeps, msg: BatchMessage, trace: TraceHeaders): Promise<void> {
+  if (msg.channel !== d.channel) throw new Error(`batch ${msg.batchId} is for ${msg.channel}`);
+  const frozen = await alertChannelMode(d.sql, msg.alertId, d.channel);
+  if (frozen !== d.providerMode) {
+    d.log("mode mismatch: batch not sent", {
+      batchId: msg.batchId,
+      alertId: msg.alertId,
+      alertMode: frozen ?? null,
+      providerMode: d.providerMode,
+    });
+    throw new ModeMismatchError(
+      `batch ${msg.batchId}: alert mode ${frozen ?? "missing"}, provider mode ${d.providerMode}`,
+    );
+  }
+  const ids = await queuedDeliveryIds(d.sql, msg.batchId);
+  if (ids.length === 0) {
+    d.log("batch has nothing to claim", { batchId: msg.batchId });
+    return;
+  }
+  const results = await Promise.allSettled(ids.map((id) => d.limit(() => deliver(d, id, trace))));
+  const byState: Record<string, number> = {};
+  const reasons: unknown[] = [];
+  let attempts = 0;
+  for (const r of results) {
+    if (r.status === "rejected") {
+      reasons.push(r.reason);
+      d.log("delivery error", { batchId: msg.batchId, error: String(r.reason) });
+      continue;
     }
-  };
+    attempts += r.value.attempts;
+    const k = r.value.mine ? r.value.state : `lost:${r.value.state}`;
+    byState[k] = (byState[k] ?? 0) + 1;
+  }
+  const errors = reasons.length;
+  d.log("batch done", { batchId: msg.batchId, queued: ids.length, attempts, byState, errors });
+  const leftQueued = results.some(
+    (r) => r.status === "fulfilled" && r.value.mine && r.value.state === "queued",
+  );
+  if (errors > 0 || leftQueued) {
+    // Not every delivery is settled: the batch runs again (held and retried in-process if
+    // every error is transient, else redelivered); queued ones are claimed again, sending ones
+    // wait for their lease to expire. The delivery errors go along so the consumer can tell a
+    // database outage from a bug.
+    const message = `batch ${msg.batchId} not settled (errors ${errors}, queued ${leftQueued})`;
+    throw leftQueued ? new Error(message) : new AggregateError(reasons, message);
+  }
 }
 
 /** Waits for a quota token; false if shutdown started first. */
@@ -153,7 +172,7 @@ async function waitForToken(d: WorkerDeps): Promise<boolean> {
   }
 }
 
-async function deliver(d: WorkerDeps, deliveryId: number): Promise<Settled> {
+async function deliver(d: WorkerDeps, deliveryId: number, trace: TraceHeaders): Promise<Settled> {
   let c: ClaimedDelivery | undefined;
   let attemptNo = 0;
   let attempts = 0;
@@ -200,7 +219,21 @@ async function deliver(d: WorkerDeps, deliveryId: number): Promise<Settled> {
     } else {
       attempts += 1;
       const message = { channel: c.channel, to: c.recipient, title: c.title, body: c.body };
-      const sent = await d.provider.send(key.value, message, { timeoutMs: d.sendTimeoutMs });
+      const span = startSpan("provider send", {
+        kind: "client",
+        parent: trace,
+        attributes: { "delivery.id": deliveryId, "attempt.no": attemptNo },
+      });
+      const sent = await d.provider.send(key.value, message, {
+        timeoutMs: d.sendTimeoutMs,
+        headers: span.headers,
+      });
+      span.setAttributes(
+        sent.result.kind === "response"
+          ? { "http.response.status_code": sent.result.status }
+          : { "error.type": sent.result.error },
+      );
+      span.end();
       const cls = classifyProviderResult(sent.result);
       if (cls === "accepted") d.afterAccept();
       if (cls === "mode_mismatch") {

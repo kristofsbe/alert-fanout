@@ -133,6 +133,24 @@ describe("nextAttempt: the design table", () => {
     expect(next(sending(1), expired(1), withOutcome)).toEqual({ status: "accepted", attemptNo: 1 });
   });
 
+  it("with an outcome, every result of a sending attempt and a reaped lease end accepted", () => {
+    const accepted = (n: number) => ({ status: "accepted", attemptNo: n });
+    for (const mode of [keyed, unkeyed]) {
+      const ctx = { ...mode, hasOutcome: true };
+      for (const r of [
+        "accepted",
+        "definite_reject",
+        "retryable",
+        "ambiguous",
+        "key_conflict",
+      ] as const) {
+        expect(next(sending(1), result(1, r), ctx)).toEqual(accepted(1));
+        expect(next(sending(3, true), result(3, r), ctx)).toEqual(accepted(3));
+      }
+      expect(next(sending(1), expired(1), ctx)).toEqual(accepted(1));
+    }
+  });
+
   it("poison: a lease reaped at the last attempt does not requeue", () => {
     // Amended rule: the reaped worker may have sent, so the delivery ends unknown, not failed.
     expect(next(sending(3), expired(3), keyed)).toEqual({ status: "unknown", attemptNo: 3 });
@@ -313,6 +331,9 @@ describe("nextAttempt: properties", () => {
         ) {
           return false;
         }
+        // A receipt proves acceptance: a sending attempt with an outcome only ever ends accepted.
+        if (ctx.hasOutcome && state.status === "sending" && r.value.status !== "accepted")
+          return false;
         return !(ctx.hasOutcome && r.value.status === "unknown");
       }),
       fcParams(10_000),

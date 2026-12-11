@@ -88,3 +88,8 @@ Parked:
 - The gitleaks path allowlist also applies to the history scan: those paths are gitignored and push protection is on.
 - The PR files API caps at 3,000 files: no PR here comes near it.
 - README link to the corrections ledger: part of the README checklist at the end of the lane.
+
+## D9 · An existing outcome settles the attempt (2026-12-11)
+
+- The PR #10 verifier found two places where the TS rules and the Quint model disagreed when a receipt had already arrived for a `sending` delivery: keyed ambiguous results (TS retried, Quint accepted) and 429/503 at the attempt limit with `uncertain` set (Quint stayed `unknown`).
+- Rule now in both, and in `docs/design.md`: an existing outcome proves acceptance, so any worker result or reaped lease for the current `sending` attempt ends `accepted`.

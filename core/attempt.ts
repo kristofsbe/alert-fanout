@@ -86,6 +86,8 @@ export function nextAttempt(
       if (state.status === "unknown" && event.result === "accepted")
         return ok({ status: "accepted", attemptNo: n });
       if (state.status !== "sending") return illegal;
+      // A receipt already proves the provider accepted this key: whatever this attempt saw, it is accepted.
+      if (ctx.hasOutcome) return ok({ status: "accepted", attemptNo: n });
       switch (event.result) {
         case "accepted":
           return ok({ status: "accepted", attemptNo: n });
@@ -106,6 +108,7 @@ export function nextAttempt(
       if (state.status !== "sending") return illegal;
       if (ctx.nowMs < state.leaseUntilMs)
         return err({ kind: "lease_active", leaseUntilMs: state.leaseUntilMs });
+      if (ctx.hasOutcome) return ok({ status: "accepted", attemptNo: n });
       // The worker may have sent before it stopped: the attempt is uncertain from here on.
       return ok(ctx.mode === "keyed" ? retry(n, true, ctx) : unknownOrAccepted(n, ctx));
 

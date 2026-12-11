@@ -36,7 +36,7 @@ Ordered by `(attempt_no, rank)`; every write moves forward in that order.
 
 - `uncertain` is a per-delivery flag, set on any ambiguous result or reaped lease. It never resets. `failed` is only reported when no attempt can have been accepted.
 - A write for an older `attempt_no` than the current one is rejected and logged (the stale worker lost its lease).
-- A move to `unknown` when an outcome already exists becomes `accepted` (the receipt proves acceptance).
+- When an outcome already exists, any worker result or reaped lease for the current `sending` attempt ends `accepted` (the receipt proves acceptance): no retry, no `unknown`, no `failed`.
 - `accepted`, `failed` are terminal. `unknown` is terminal unless a receipt arrives; it stays visible.
 - A poison delivery (it keeps crashing the worker) is bounded by `attempt_no`: past the limit it becomes `failed` (or `unknown` if `uncertain`), so its batch still completes.
 

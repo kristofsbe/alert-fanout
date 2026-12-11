@@ -83,6 +83,8 @@ module delivery {
     val current = a.n == r.n
     val after =
       if (r.res == ROk and current and (a.st == Sending or a.st == Unknown)) { st: Accepted, n: a.n }
+      // A receipt already proves acceptance: whatever this attempt saw, it ends accepted.
+      else if (current and a.st == Sending and outcome.get(r.key) != ONone) { st: Accepted, n: a.n }
       else if (r.res == RReject and current and a.st == Sending)
         (if (a.n < MAX_ATTEMPTS) { st: Queued, n: a.n + 1 }
          else if (uncertain.get(r.key)) { st: Unknown, n: a.n }

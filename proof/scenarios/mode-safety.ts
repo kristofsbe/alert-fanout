@@ -34,6 +34,7 @@ import {
 
 const RESIDENTS = 20;
 const CHANNELS: Channel[] = ["sms"];
+const sorted = (xs: string[]) => [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 export default defineScenario({
   name: "mode-safety",
@@ -177,8 +178,8 @@ export default defineScenario({
         rows.length === RESIDENTS &&
         rows.every((r) => r.attempt_state === "queued" && !r.attempt_uncertain) &&
         sameJson(
-          refusedRows.map((r) => r.delivery_key).sort(),
-          live.attempts.map((a) => a.idempotencyKey).sort(),
+          sorted(refusedRows.map((r) => r.delivery_key)),
+          sorted(live.attempts.map((a) => a.idempotencyKey ?? "")),
         ),
       {
         attempts: live.attempts.length,

@@ -3,11 +3,16 @@
 // per channel (sms and push keyed, email unkeyed) with light chaos (429, 503, 500 after accept,
 // hung responses, duplicate and reordered receipts). After the system settles, the database is
 // checked against the providers' ledgers (the oracle) and an independent PostGIS selection.
+// Tracing is on (OTEL_SPANS_FILE per process): the alert's spans from every process form one trace,
+// written to trace.json.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { hc } from "hono/client";
 import { createDb } from "../../adapters/db/client.ts";
 import { migrate } from "../../adapters/db/migrate.ts";
 import { seedResidents } from "../../adapters/db/seed.ts";
 import type { AppType } from "../../app/api/app.ts";
+import type { SpanRecord } from "../../app/telemetry.ts";
 import {
   AlertProgress,
   CreateAlertAccepted,
@@ -103,6 +108,17 @@ function followProgress(url: string) {
   return { events, invalid, stop: () => controller.abort(), done };
 }
 
+/** OTEL_SPANS_FILE for one process. */
+const spansFile = (ctx: ScenarioContext, name: string) => join(ctx.outDir, `spans-${name}.jsonl`);
+
+function readSpans(file: string): SpanRecord[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as SpanRecord);
+}
+
 type DeliveryRow = {
   delivery_key: string;
   channel: Channel;
@@ -125,6 +141,7 @@ async function startProviders(ctx: ScenarioContext, apiBase: string) {
       SEED: String(ctx.seed + CHANNELS.indexOf(ch)),
       RECEIPT_URL: `${apiBase}/receipts/${ch}`,
       CHAOS_JSON: JSON.stringify(CHAOS),
+      OTEL_SPANS_FILE: spansFile(ctx, `fake-${ch}`),
     });
     providers[ch] = { base: `http://127.0.0.1:${port}`, proc };
   }
@@ -200,6 +217,7 @@ export default defineScenario({
       ...common,
       PORT: String(apiPort),
       PROGRESS_INTERVAL_MS: "200",
+      OTEL_SPANS_FILE: spansFile(ctx, "api"),
     });
     apps["receipts"] = startNode(ctx, "receipts", entry("receipts"), common);
     apps["reaper"] = startNode(ctx, "reaper", entry("reaper"), common);
@@ -213,13 +231,18 @@ export default defineScenario({
         WORKER_CONCURRENCY: "16",
         SEND_TIMEOUT_MS: "800",
         LEASE_MS: "30000",
+        OTEL_SPANS_FILE: spansFile(ctx, `worker-${ch}`),
       });
     }
-    apps["dispatcher"] = startNode(ctx, "dispatcher", entry("dispatcher"), common);
+    apps["dispatcher"] = startNode(ctx, "dispatcher", entry("dispatcher"), {
+      ...common,
+      OTEL_SPANS_FILE: spansFile(ctx, "dispatcher"),
+    });
     apps["fanout"] = startNode(ctx, "fanout", entry("fanout"), {
       ...common,
       FANOUT_CHUNK_SIZE: "200",
       FANOUT_BATCH_SIZE: "100",
+      OTEL_SPANS_FILE: spansFile(ctx, "fanout"),
     });
     await ctx.time("startup", async () => {
       await waitForHttp(`${apiBase}/health`, 30_000);
@@ -491,6 +514,74 @@ export default defineScenario({
       exits,
     );
 
+    // 5. One trace. Read after the shutdown: every span ended is in its process's file.
+    const traced = [
+      "api",
+      "fanout",
+      "dispatcher",
+      ...CHANNELS.flatMap((ch) => [`worker-${ch}`, `fake-${ch}`]),
+    ];
+    const allSpans = traced.flatMap((name) => readSpans(spansFile(ctx, name)));
+    const root = allSpans.find(
+      (sp) => sp.name === "POST /alerts" && sp.attributes["alert.id"] === alertId,
+    );
+    const traceSpans = allSpans
+      .filter((sp) => sp.traceId === root?.traceId)
+      .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+    const services = countBy(traceSpans, (sp) => sp.service);
+    const expectedServices = [
+      "api",
+      "fanout",
+      "dispatcher",
+      ...CHANNELS.flatMap((ch) => [`worker-${ch}`, `fake-provider-${ch}`]),
+    ];
+    ctx.assert(
+      "the alert's trace has spans from api, fanout, dispatcher, every worker and every fake provider, and every span of every process is in it",
+      root !== undefined &&
+        root.parentSpanId === null &&
+        expectedServices.every((sv) => (services[sv] ?? 0) > 0) &&
+        traceSpans.length === allSpans.length,
+      { traceId: root?.traceId, spans: traceSpans.length, allSpans: allSpans.length, services },
+    );
+    const bySpanId = new Map(traceSpans.map((sp) => [sp.spanId, sp]));
+    const orphans = traceSpans.filter(
+      (sp) => sp !== root && (sp.parentSpanId === null || !bySpanId.has(sp.parentSpanId)),
+    );
+    ctx.assert(
+      "every span but the root (POST /alerts) has its parent in the trace",
+      root !== undefined && orphans.length === 0,
+      { orphans: orphans.slice(0, 5) },
+    );
+    // Process boundaries: provider -> worker send -> worker batch -> dispatcher -> api.
+    const pathOf = (sp: SpanRecord) => {
+      const path: string[] = [];
+      for (let at: SpanRecord | undefined = sp; at; at = bySpanId.get(at.parentSpanId ?? "")) {
+        path.push(`${at.service}:${at.name}`);
+        if (path.length > 10) break;
+      }
+      return path;
+    };
+    const providerSpans = traceSpans.filter((sp) => sp.service.startsWith("fake-provider-"));
+    const badPaths = providerSpans.filter((sp) => {
+      const ch = sp.service.slice("fake-provider-".length);
+      return !sameJson(pathOf(sp), [
+        `fake-provider-${ch}:POST /v1/messages`,
+        `worker-${ch}:provider send`,
+        `worker-${ch}:process batch`,
+        "dispatcher:publish batch",
+        "api:POST /alerts",
+      ]);
+    });
+    ctx.assert(
+      "every provider request span chains back to POST /alerts through the worker's send and batch spans and the dispatcher's publish span",
+      providerSpans.length > 0 && badPaths.length === 0,
+      { providerSpans: providerSpans.length, bad: badPaths.slice(0, 3).map(pathOf) },
+    );
+    ctx.artifact(
+      "trace.json",
+      `{"traceId":${JSON.stringify(root?.traceId ?? null)},"services":${JSON.stringify(services)},"spans":[\n${traceSpans.map((sp) => JSON.stringify(sp)).join(",\n")}\n]}\n`,
+    );
+
     const receiptsLog = await owner<
       { channel: Channel; result: string; n: number; dups: number }[]
     >`
@@ -525,6 +616,7 @@ export default defineScenario({
       totals: final,
       sseEvents: sse.events.length,
       receiptsLog,
+      trace: { traceId: root?.traceId ?? null, spans: traceSpans.length, services },
     };
     ctx.artifact("counts.json", JSON.stringify(summary, null, 2));
     ctx.log("counts", summary);

@@ -1,13 +1,15 @@
 // The fake provider as an oracle: starts `node app/fake-provider/main.ts` for one channel in
 // each mode, with chaos, and a local receipt sink that refuses some first deliveries. Sends a
-// seeded mix of requests (repeats, changed payloads, invalid, concurrent batches), then checks
-// the ledger against what the clients and the sink saw.
+// preamble that forces every response category once (so coverage never depends on the seed),
+// then a seeded mix of requests (repeats, changed payloads, invalid, concurrent batches), then
+// checks the ledger against what the clients and the sink saw.
 import { createServer, type IncomingMessage } from "node:http";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { hc } from "hono/client";
 import type { FakeProviderApp } from "../../app/fake-provider/app.ts";
 import {
+  EXPECTED_MODE_HEADER,
   Ledger,
   Receipt,
   type AttemptResult,
@@ -54,6 +56,7 @@ const EXPECTED: Record<AttemptResult, number | "timeout"> = {
   accepted: 202,
   replayed: 200,
   invalid: 400,
+  mode_mismatch: 412,
   key_conflict: 409,
   rate_limited: 429,
   failed_before_accept: 503,
@@ -114,7 +117,13 @@ function deliveryKey(n: number, mode: ProviderMode): string {
   return createHash("sha256").update(`proof-alert-${n}:resident-${n}:sms:${mode}`).digest("hex");
 }
 
-type Planned = { key: string; body: SendMessageRequest | string; headerKey: string };
+type Planned = {
+  key: string;
+  body: SendMessageRequest | string;
+  headerKey: string;
+  /** Expected-Provider-Mode header: the provider's mode when undefined, no header when null. */
+  expectedMode?: string | null;
+};
 
 /** Seeded request mix: 60 keys sent 1-3 times, some with a changed body, a few invalid. */
 function plan(ctx: ScenarioContext, mode: ProviderMode): Planned[] {
@@ -149,11 +158,94 @@ function plan(ctx: ScenarioContext, mode: ProviderMode): Planned[] {
   return out;
 }
 
-async function sendOne(base: string, p: Planned): Promise<Seen> {
+/** No failures and a generous quota: the base for each preamble step. */
+const QUIET: Partial<ChaosConfig> = {
+  failBeforeAccept: 0,
+  failAfterAccept: 0,
+  hangAfterAccept: 0,
+  ratePerSecond: 10_000,
+  burst: 10_000,
+};
+
+type Step = { result: AttemptResult; chaos: Partial<ChaosConfig>; planned: Planned };
+
+/** The preamble's steps for a mode, in order; each forces one response category. */
+function preambleSteps(mode: ProviderMode): Step[] {
+  const req = (n: number, body = "Synthetic test message."): Planned => {
+    const key = deliveryKey(200 + n, mode);
+    const message: SendMessageRequest = {
+      channel: "sms",
+      to: "+32000000000",
+      title: "Test alert",
+      body,
+      clientReference: key,
+    };
+    return { key, headerKey: key, body: message };
+  };
+  const steps: Step[] = [{ result: "accepted", chaos: QUIET, planned: req(1) }];
+  if (mode === "keyed") {
+    steps.push(
+      { result: "replayed", chaos: QUIET, planned: req(1) },
+      { result: "key_conflict", chaos: QUIET, planned: req(1, "Changed synthetic body.") },
+    );
+  }
+  steps.push(
+    { result: "invalid", chaos: QUIET, planned: { ...req(2), headerKey: "not-a-key" } },
+    // A sender that relies on the other mode, or names none: refused before anything else.
+    {
+      result: "mode_mismatch",
+      chaos: QUIET,
+      planned: { ...req(8), expectedMode: mode === "keyed" ? "unkeyed" : "keyed" },
+    },
+    { result: "mode_mismatch", chaos: QUIET, planned: { ...req(9), expectedMode: null } },
+    { result: "failed_before_accept", chaos: { ...QUIET, failBeforeAccept: 1 }, planned: req(3) },
+    { result: "accepted_then_failed", chaos: { ...QUIET, failAfterAccept: 1 }, planned: req(4) },
+    // hangMs (CHAOS) is longer than the client timeout: the client sees a timeout.
+    { result: "accepted_then_hung", chaos: { ...QUIET, hangAfterAccept: 1 }, planned: req(5) },
+    // A bucket of one token that takes 100 s to refill: the first send takes it, the second gets 429.
+    { result: "accepted", chaos: { ...QUIET, ratePerSecond: 0.01, burst: 1 }, planned: req(6) },
+    { result: "rate_limited", chaos: { ...QUIET, ratePerSecond: 0.01, burst: 1 }, planned: req(7) },
+  );
+  return steps;
+}
+
+/**
+ * Forces every response category of the mode at least once, one request per step, with the chaos
+ * for that step set through /v1/_control; then restores CHAOS for the seeded mix. Coverage of the
+ * categories never depends on the seed or on timing.
+ */
+async function preamble(ctx: ScenarioContext, base: string, mode: ProviderMode) {
+  const client = hc<FakeProviderApp>(base);
+  const steps = preambleSteps(mode);
+  const seen: Seen[] = [];
+  for (const s of steps) {
+    const res = await client.v1._control.$post({ json: { chaos: s.chaos } });
+    if (res.status !== 200) throw new Error(`control ${res.status}`);
+    seen.push(await sendOne(base, mode, s.planned));
+  }
+  const restored = await client.v1._control.$post({ json: { chaos: CHAOS } });
+  if (restored.status !== 200) throw new Error(`control ${restored.status}`);
+  const ledger = Ledger.parse(await (await client.v1.ledger.$get()).json());
+  const got = ledger.attempts.map((a) => a.result);
+  ctx.assert(
+    `[${mode}] the preamble forces each response category: ledger results and client statuses are exactly the planned ones`,
+    JSON.stringify(got) === JSON.stringify(steps.map((s) => s.result)) &&
+      steps.every((s, i) => seen[i]?.status === EXPECTED[s.result]),
+    { planned: steps.map((s) => s.result), ledger: got, statuses: seen.map((v) => v.status) },
+  );
+  return { requests: steps.map((s) => s.planned), seen };
+}
+
+async function sendOne(base: string, mode: ProviderMode, p: Planned): Promise<Seen> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    "idempotency-key": p.headerKey,
+  };
+  if (p.expectedMode !== null) headers[EXPECTED_MODE_HEADER] = p.expectedMode ?? mode;
   try {
     const res = await fetch(`${base}/v1/messages`, {
       method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": p.headerKey },
+      headers,
       body: typeof p.body === "string" ? p.body : JSON.stringify(p.body),
       signal: AbortSignal.timeout(CLIENT_TIMEOUT_MS),
     });
@@ -224,13 +316,17 @@ async function runMode(
 
   await client.v1._control.$post({ json: { receiptsPaused: true } });
 
-  // Send: a first burst over the quota, then concurrent batches of 8.
-  const requests = plan(ctx, mode);
-  const seen: Seen[] = [];
+  // Send: the preamble (every category once), then the seeded mix: a first burst over the
+  // quota, then concurrent batches of 8.
+  const pre = await ctx.time(`${mode}-preamble`, () => preamble(ctx, base, mode));
+  const mix = plan(ctx, mode);
+  const requests = [...pre.requests, ...mix];
+  const seen: Seen[] = [...pre.seen];
   await ctx.time(`${mode}-send`, async () => {
-    const batches = [requests.slice(0, 30)];
-    for (let i = 30; i < requests.length; i += 8) batches.push(requests.slice(i, i + 8));
-    for (const b of batches) seen.push(...(await Promise.all(b.map((r) => sendOne(base, r)))));
+    const batches = [mix.slice(0, 30)];
+    for (let i = 30; i < mix.length; i += 8) batches.push(mix.slice(i, i + 8));
+    for (const b of batches)
+      seen.push(...(await Promise.all(b.map((r) => sendOne(base, mode, r)))));
   });
 
   const ledgerRes = await client.v1.ledger.$get();
@@ -274,7 +370,7 @@ async function runMode(
       s.error?.error,
   );
   ctx.assert(
-    `${tag} every non-2xx body is a SendMessageError whose attemptSeq names a ledger attempt with that result; 400/429/503 pairs added no acceptance`,
+    `${tag} every non-2xx body is a SendMessageError whose attemptSeq names a ledger attempt with that result; 400/412/429/503 pairs added no acceptance`,
     seen.every((s) => s.unparsed !== true) &&
       errors.length === seen.filter((s) => s.status !== "timeout" && s.status >= 300).length &&
       new Set(errors.map((s) => s.error?.attemptSeq)).size === errors.length &&
@@ -460,7 +556,7 @@ async function runMode(
   const extra = Array.from({ length: 5 }, (_, i) => deliveryKey(100 + i, mode));
   const extraSeen = await Promise.all(
     extra.map((k) =>
-      sendOne(base, {
+      sendOne(base, mode, {
         key: k,
         headerKey: k,
         body: {

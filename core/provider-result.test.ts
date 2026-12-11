@@ -22,6 +22,7 @@ describe("classifyProviderResult", () => {
     );
     expect(classifyProviderResult(res(200, { kind: "accepted", replayed: true }))).toBe("accepted");
     expect(classifyProviderResult(res(400, error("invalid_request")))).toBe("definite_reject");
+    expect(classifyProviderResult(res(412, error("mode_mismatch")))).toBe("mode_mismatch");
     expect(classifyProviderResult(res(409, error("key_conflict")))).toBe("key_conflict");
     expect(classifyProviderResult(res(429, error("rate_limited")))).toBe("retryable");
     expect(classifyProviderResult(res(503, error("unavailable")))).toBe("retryable");
@@ -46,6 +47,7 @@ describe("classifyProviderResult", () => {
         kind: fc.constant("error" as const),
         error: fc.constantFrom<ProviderErrorCode>(
           "invalid_request",
+          "mode_mismatch",
           "key_conflict",
           "rate_limited",
           "unavailable",
@@ -55,7 +57,7 @@ describe("classifyProviderResult", () => {
       fc.constant({ kind: "unparseable" as const }),
     );
     const status = fc.oneof(
-      fc.constantFrom(200, 202, 400, 409, 429, 500, 502, 503),
+      fc.constantFrom(200, 202, 400, 409, 412, 429, 500, 502, 503),
       fc.integer({ min: 0, max: 999 }),
     );
     const result: fc.Arbitrary<ProviderResult> = fc.oneof(
@@ -78,6 +80,7 @@ describe("classifyProviderResult", () => {
         expect(cls === "definite_reject").toBe(pair === "400 invalid_request");
         expect(cls === "retryable").toBe(pair === "429 rate_limited" || pair === "503 unavailable");
         expect(cls === "key_conflict").toBe(pair === "409 key_conflict");
+        expect(cls === "mode_mismatch").toBe(pair === "412 mode_mismatch");
       }),
       fcParams(10_000),
     );

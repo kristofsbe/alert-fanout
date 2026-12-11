@@ -5,8 +5,11 @@
 // flight), WORKER_CONCURRENCY (deliveries in flight), LEASE_MS, SEND_TIMEOUT_MS,
 // LEASE_MARGIN_MS, BACKOFF_BASE_MS, BACKOFF_CAP_MS, MAX_RETRY_AFTER_MS,
 // PROVIDER_MODE (keyed|unkeyed, required: the mode of the provider at FAKE_<CHANNEL>_URL; the
-// worker refuses to start if channel_settings disagrees and never sends an alert that froze
-// another mode), FAILPOINT=after_provider_accept, FAILPOINT_AT, RECORD_DELAY_MS (proof only).
+// worker refuses to start if the provider's live channel or mode (GET /v1/health) or
+// channel_settings disagrees, never sends an alert that froze another mode, and stops with exit 1
+// if the provider refuses a send with 412 mode_mismatch), PROVIDER_CHECK_WAIT_MS (how long the
+// startup check waits for an unreachable provider), FAILPOINT=after_provider_accept, FAILPOINT_AT,
+// RECORD_DELAY_MS (proof only).
 import { z } from "zod";
 import { consumeBatches } from "../../adapters/broker/consumer.ts";
 import { DEFAULT_DELIVERY_LIMIT } from "../../adapters/broker/topology.ts";
@@ -38,6 +41,7 @@ import {
   untilAborted,
 } from "../runtime.ts";
 import { assertModeMatches, createBatchHandler } from "./batch.ts";
+import { checkProvider } from "./provider-check.ts";
 
 const channel = (() => {
   try {
@@ -64,6 +68,7 @@ runMain(log, async (s) => {
       BACKOFF_CAP_MS: intVar(2_000),
       MAX_RETRY_AFTER_MS: intVar(5_000),
       PROVIDER_MODE: ProviderMode,
+      PROVIDER_CHECK_WAIT_MS: intVar(30_000, 0),
       RECORD_DELAY_MS: intVar(0, 0),
     }),
   );
@@ -71,6 +76,19 @@ runMain(log, async (s) => {
     throw new Error("LEASE_MS must be at least SEND_TIMEOUT_MS + LEASE_MARGIN_MS");
   }
   const afterAccept = failpoint("after_provider_accept", parseEnv(Failpoint), log);
+  const provider = createProviderClient({
+    baseUrl: providerUrl(ch),
+    expectedMode: env.PROVIDER_MODE,
+  });
+  // The provider's live channel and mode, then channel_settings: all three must agree.
+  const live = await checkProvider(provider, {
+    channel: ch,
+    mode: env.PROVIDER_MODE,
+    waitMs: env.PROVIDER_CHECK_WAIT_MS,
+    timeoutMs: env.SEND_TIMEOUT_MS,
+    signal: s.signal,
+    log,
+  });
   const sql = openDb(s, databaseUrl(), role, env.WORKER_CONCURRENCY + 2);
   assertModeMatches(ch, await channelSettingsMode(sql, ch), env.PROVIDER_MODE);
   const valkey = await openValkey(s, valkeyUrl(), log);
@@ -84,13 +102,23 @@ runMain(log, async (s) => {
   });
   const workerId = processId(role);
 
+  // Stops on shutdown or when the provider refuses a send for this mode (then exits non-zero).
+  const stop = new AbortController();
+  s.signal.addEventListener("abort", () => stop.abort(), { once: true });
+  let fatal: Error | undefined;
   const handler = createBatchHandler({
     sql,
     channel: ch,
     providerMode: env.PROVIDER_MODE,
     workerId,
     quota,
-    provider: createProviderClient({ baseUrl: providerUrl(ch) }),
+    provider,
+    onFatal: (e) => {
+      if (fatal !== undefined) return;
+      fatal = e;
+      log("stopping: provider mode mismatch", errorFields(e));
+      stop.abort();
+    },
     leaseMs: env.LEASE_MS,
     sendTimeoutMs: env.SEND_TIMEOUT_MS,
     leaseMarginMs: env.LEASE_MARGIN_MS,
@@ -99,7 +127,7 @@ runMain(log, async (s) => {
     limit: createLimiter(env.WORKER_CONCURRENCY),
     afterAccept,
     recordDelayMs: env.RECORD_DELAY_MS,
-    signal: s.signal,
+    signal: stop.signal,
     rng: Math.random,
     log,
   });
@@ -114,11 +142,13 @@ runMain(log, async (s) => {
     workerId,
     channel: ch,
     providerMode: env.PROVIDER_MODE,
+    liveProvider: live,
     prefetch: env.WORKER_PREFETCH,
     concurrency: env.WORKER_CONCURRENCY,
   });
 
-  await untilAborted(s.signal);
+  await untilAborted(stop.signal);
   // Stop taking batches and let the ones in flight settle (each send has its timeout).
   await consumer.close();
+  if (fatal !== undefined) throw fatal;
 });

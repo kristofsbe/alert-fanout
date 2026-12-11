@@ -9,6 +9,7 @@ import { attemptWrite, describeResult } from "./attempt.ts";
 const CLASSES: ProviderClass[] = [
   "accepted",
   "definite_reject",
+  "mode_mismatch",
   "retryable",
   "ambiguous",
   "key_conflict",
@@ -23,6 +24,7 @@ describe("attemptWrite", () => {
     });
     expect(attemptWrite("definite_reject", null)).toEqual({ toState: "failed", ambiguous: false });
     expect(attemptWrite("retryable", null)).toEqual({ toState: "queued", ambiguous: false });
+    expect(attemptWrite("mode_mismatch", null)).toEqual({ toState: "queued", ambiguous: false });
     expect(attemptWrite("ambiguous", null)).toEqual({ toState: "queued", ambiguous: true });
     expect(attemptWrite("key_conflict", null)).toEqual({ toState: "unknown", ambiguous: true });
   });

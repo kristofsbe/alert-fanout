@@ -1,12 +1,13 @@
 // Property (fast-check, numRuns 300): for any sequence of sends through the HTTP app (random
-// keys and repeats, changed payloads, invalid requests, concurrent batches, clock moves, either
-// mode, random chaos), the ledger stays consistent with itself and with what clients saw, and
-// keyed mode never has two acceptances for one key. Every response body is checked against the
+// keys and repeats, changed payloads, invalid requests, wrong expected modes, concurrent batches,
+// clock moves, either mode, random chaos), the ledger stays consistent with itself and with what
+// clients saw, and keyed mode never has two acceptances for one key. Every response body is checked against the
 // ledger attempt it names, and a second run with the same seed and requests gives the same
 // ledger and the same responses (D8).
 import fc from "fast-check";
 import { expect, test } from "vite-plus/test";
 import {
+  EXPECTED_MODE_HEADER,
   Ledger,
   PROVES_NO_NEW_ACCEPTANCE,
   SendMessageAccepted,
@@ -24,6 +25,7 @@ const STATUS: Record<AttemptResult, number> = {
   accepted_then_hung: 202,
   replayed: 200,
   invalid: 400,
+  mode_mismatch: 412,
   key_conflict: 409,
   rate_limited: 429,
   failed_before_accept: 503,
@@ -65,6 +67,8 @@ const requestArb = fc.oneof(
     arbitrary: fc.record({ kind: fc.constant("send" as const), k: fc.nat(5), variant: fc.nat(1) }),
   },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("invalid" as const), k: fc.nat(5) }) },
+  // The sender expects the other mode: 412, nothing accepted, no quota token, no draw.
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("wrong_mode" as const), k: fc.nat(5) }) },
 );
 type Req = typeof requestArb extends fc.Arbitrary<infer T> ? T : never;
 
@@ -82,10 +86,14 @@ const scenarioArb = fc.record({
   ),
 });
 
-async function issue(app: ReturnType<typeof createFakeProvider>["app"], r: Req) {
+async function issue(p: ReturnType<typeof createFakeProvider>, r: Req) {
   const k = key(r.k);
-  if (r.kind === "invalid") return send(app, k, { ...message(k), to: "" });
-  return send(app, k, message(k, "sms", r.variant === 0 ? "Body A." : "Body B."));
+  if (r.kind === "invalid") return send(p, k, { ...message(k), to: "" });
+  if (r.kind === "wrong_mode") {
+    const other = p.ledger.config.mode === "keyed" ? "unkeyed" : "keyed";
+    return send(p, k, message(k), { [EXPECTED_MODE_HEADER]: other });
+  }
+  return send(p, k, message(k, "sms", r.variant === 0 ? "Body A." : "Body B."));
 }
 
 type Scenario = typeof scenarioArb extends fc.Arbitrary<infer T> ? T : never;
@@ -104,7 +112,7 @@ async function run({ mode, seed, chaos: { failures, ...rest }, batches }: Scenar
   });
   const seen: Seen[] = [];
   for (const b of batches) {
-    const responses = await Promise.all(b.requests.map((r) => issue(p.app, r)));
+    const responses = await Promise.all(b.requests.map((r) => issue(p, r)));
     for (const res of responses) seen.push({ status: res.status, body: await res.json() });
     c.advance(b.advanceMs);
   }

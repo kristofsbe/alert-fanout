@@ -1,9 +1,15 @@
 // HTTP client for a provider that follows docs/fake-provider-contract.md. It only reports what it
 // saw, in the shape core/provider-result.ts classifies; it never retries. The key is the branded
 // DeliveryIdempotencyKey, sent as `Idempotency-Key` and as `clientReference` from the same value.
+// Every send names the mode the caller relies on (`Expected-Provider-Mode`); the provider refuses
+// a send for another mode with 412 before accepting anything.
+import type { Channel } from "../../contracts/alerts.ts";
 import {
+  EXPECTED_MODE_HEADER,
+  ProviderHealth,
   SendMessageAccepted,
   SendMessageError,
+  type ProviderMode,
   type SendMessageRequest,
 } from "../../contracts/fake-provider.ts";
 import type { DeliveryIdempotencyKey } from "../../core/key.ts";
@@ -19,13 +25,20 @@ export type ProviderSend = {
   readonly providerMessageId: string | null;
   /** From a parsed SendMessageError (429), else null. */
   readonly retryAfterSeconds: number | null;
+  /** The provider's live mode, from a parsed SendMessageError (412 mode_mismatch), else null. */
+  readonly providerMode: ProviderMode | null;
 };
+
+/** The provider's live channel and mode (GET /v1/health). */
+export type ProviderInfo = { readonly channel: Channel; readonly mode: ProviderMode };
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export type ProviderClientOptions = {
   /** e.g. `http://127.0.0.1:4010`; `/v1/messages` is resolved against it. */
   baseUrl: string;
+  /** The mode the caller relies on; sent with every message. */
+  expectedMode: ProviderMode;
   /** Default: global fetch. Tests inject the in-process fake provider. */
   fetch?: Fetch;
 };
@@ -36,10 +49,17 @@ export type ProviderClient = {
     message: ProviderMessage,
     options: { readonly timeoutMs: number },
   ): Promise<ProviderSend>;
+  /** Throws ProviderUnavailableError unless a contract health body arrives in time. */
+  info(options: { readonly timeoutMs: number }): Promise<ProviderInfo>;
 };
 
 class SendTimeout extends Error {
   override readonly name = "SendTimeout";
+}
+
+/** No usable GET /v1/health answer: network error, timeout, non-200 or a non-contract body. */
+export class ProviderUnavailableError extends Error {
+  override readonly name = "ProviderUnavailableError";
 }
 
 type ParsedBody = {
@@ -76,8 +96,39 @@ function parseBody(text: string): ParsedBody {
 export function createProviderClient(opts: ProviderClientOptions): ProviderClient {
   const doFetch: Fetch = opts.fetch ?? ((url, init) => fetch(url, init));
   const url = new URL("/v1/messages", opts.baseUrl).toString();
+  const healthUrl = new URL("/v1/health", opts.baseUrl).toString();
 
   return {
+    async info({ timeoutMs }) {
+      let res: Response;
+      let text: string;
+      try {
+        const signal = AbortSignal.timeout(timeoutMs);
+        res = await doFetch(healthUrl, { method: "GET", signal });
+        // Racing the signal keeps the timeout for a body that stalls after the headers.
+        text = await Promise.race([
+          res.text(),
+          new Promise<never>((_, reject) => {
+            if (signal.aborted) reject(signal.reason);
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          }),
+        ]);
+      } catch (e) {
+        throw new ProviderUnavailableError(`GET /v1/health: ${String(e)}`);
+      }
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = undefined;
+      }
+      const health = ProviderHealth.safeParse(json);
+      if (res.status !== 200 || !health.success) {
+        throw new ProviderUnavailableError(`GET /v1/health: ${res.status}, not a health body`);
+      }
+      return { channel: health.data.channel, mode: health.data.mode };
+    },
+
     async send(key, message, { timeoutMs }) {
       const request: SendMessageRequest = { ...message, clientReference: key };
       const controller = new AbortController();
@@ -94,7 +145,11 @@ export function createProviderClient(opts: ProviderClientOptions): ProviderClien
       const exchange = (async () => {
         const res = await doFetch(url, {
           method: "POST",
-          headers: { "content-type": "application/json", "idempotency-key": key },
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": key,
+            [EXPECTED_MODE_HEADER]: opts.expectedMode,
+          },
           body: JSON.stringify(request),
           signal: controller.signal,
         });
@@ -109,6 +164,7 @@ export function createProviderClient(opts: ProviderClientOptions): ProviderClien
           result: { kind: "response", status, body: parsed.body },
           providerMessageId: is2xx && parsed.accepted ? parsed.accepted.providerMessageId : null,
           retryAfterSeconds: parsed.error?.retryAfterSeconds ?? null,
+          providerMode: parsed.error?.providerMode ?? null,
         };
       } catch (e) {
         // Anything that kept a complete response from arriving is ambiguous: the provider may
@@ -118,6 +174,7 @@ export function createProviderClient(opts: ProviderClientOptions): ProviderClien
           result: { kind: "network_error", error },
           providerMessageId: null,
           retryAfterSeconds: null,
+          providerMode: null,
         };
       } finally {
         clearTimeout(timer);

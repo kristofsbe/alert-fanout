@@ -2,6 +2,7 @@
 // response table in docs/fake-provider-contract.md, keyed/unkeyed deduplication, quota, control.
 import { describe, expect, test } from "vite-plus/test";
 import {
+  EXPECTED_MODE_HEADER,
   Ledger,
   SendMessageAccepted,
   SendMessageError,
@@ -47,7 +48,7 @@ describe("response table", () => {
   test("202: accepted, one acceptance and an `accepted` attempt", async () => {
     const p = provider();
     const k = key(1);
-    const res = await send(p.app, k);
+    const res = await send(p, k);
     expect(res.status).toBe(202);
     const body = SendMessageAccepted.parse(await res.json());
     expect(body.replayed).toBe(false);
@@ -66,8 +67,8 @@ describe("response table", () => {
   test("200 replayed: keyed duplicate returns the first providerMessageId, no new acceptance", async () => {
     const p = provider();
     const k = key(2);
-    const first = SendMessageAccepted.parse(await (await send(p.app, k)).json());
-    const res = await send(p.app, k);
+    const first = SendMessageAccepted.parse(await (await send(p, k)).json());
+    const res = await send(p, k);
     expect(res.status).toBe(200);
     const again = SendMessageAccepted.parse(await res.json());
     expect(again).toEqual({ ...first, replayed: true });
@@ -97,7 +98,7 @@ describe("response table", () => {
     test(`400 invalid_request: ${name}, attempt \`invalid\`, nothing accepted`, async () => {
       const p = provider();
       const { body, headers } = make();
-      const res = await send(p.app, k3, body, headers);
+      const res = await send(p, k3, body, headers);
       expect(res.status).toBe(400);
       expect(SendMessageError.parse(await res.json())).toEqual({
         error: "invalid_request",
@@ -113,7 +114,7 @@ describe("response table", () => {
     const p = provider();
     const res = await p.app.request("/v1/messages", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", [EXPECTED_MODE_HEADER]: "keyed" },
       body: JSON.stringify(message(k3)),
     });
     expect(res.status).toBe(400);
@@ -122,17 +123,77 @@ describe("response table", () => {
     expect(l.acceptances).toEqual([]);
   });
 
+  describe("412 mode_mismatch: the sender's expected mode must be the live mode", () => {
+    const k = key(30);
+    const cases: [string, Record<string, string>][] = [
+      ["keyed sender, unkeyed provider", { [EXPECTED_MODE_HEADER]: "keyed" }],
+      ["not a mode", { [EXPECTED_MODE_HEADER]: "KEYED" }],
+      ["empty", { [EXPECTED_MODE_HEADER]: "" }],
+    ];
+    for (const [name, headers] of cases) {
+      test(`${name}: attempt \`mode_mismatch\`, nothing accepted, no receipt`, async () => {
+        const p = provider({ mode: "unkeyed" });
+        const res = await send(p, k, message(k), headers);
+        expect(res.status).toBe(412);
+        expect(SendMessageError.parse(await res.json())).toEqual({
+          error: "mode_mismatch",
+          attemptSeq: 1,
+          providerMode: "unkeyed",
+        });
+        const l = await ledgerOf(p);
+        expect(l.attempts).toMatchObject([{ result: "mode_mismatch", idempotencyKey: k }]);
+        expect(l.acceptances).toEqual([]);
+        expect(l.pendingReceipts).toBe(0);
+      });
+    }
+
+    test("missing header: rejected (fail closed)", async () => {
+      const p = provider({ mode: "keyed" });
+      const res = await p.app.request("/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": k },
+        body: JSON.stringify(message(k)),
+      });
+      expect(res.status).toBe(412);
+      expect(SendMessageError.parse(await res.json())).toMatchObject({ error: "mode_mismatch" });
+      const l = await ledgerOf(p);
+      expect(results(l)).toEqual(["mode_mismatch"]);
+      expect(l.acceptances).toEqual([]);
+    });
+
+    test("checked before the body and the quota", async () => {
+      const p = provider({ mode: "keyed", chaos: { ratePerSecond: 1, burst: 1 } });
+      const wrong = { [EXPECTED_MODE_HEADER]: "unkeyed" };
+      expect((await send(p, k, '{"channel": ', wrong)).status).toBe(412);
+      expect((await send(p, k, message(k), wrong)).status).toBe(412);
+      // The one quota token is still there.
+      expect((await send(p, k)).status).toBe(202);
+      expect(results(await ledgerOf(p))).toEqual(["mode_mismatch", "mode_mismatch", "accepted"]);
+    });
+
+    test("follows the live mode after a control change", async () => {
+      const p = provider({ mode: "keyed" });
+      expect((await send(p, k, message(k), { [EXPECTED_MODE_HEADER]: "keyed" })).status).toBe(202);
+      await control(p, { mode: "unkeyed" });
+      const res = await send(p, k, message(k), { [EXPECTED_MODE_HEADER]: "keyed" });
+      expect(res.status).toBe(412);
+      const l = await ledgerOf(p);
+      expect(results(l)).toEqual(["accepted", "mode_mismatch"]);
+      expect(l.acceptances).toHaveLength(1);
+    });
+  });
+
   test("400 records the raw clientReference when the body has one", async () => {
     const p = provider();
-    await send(p.app, k3, { ...message(k3), to: "" });
+    await send(p, k3, { ...message(k3), to: "" });
     expect((await ledgerOf(p)).attempts[0]?.clientReference).toBe(k3);
   });
 
   test("409 key_conflict: keyed, same key with another payload, nothing accepted", async () => {
     const p = provider();
     const k = key(4);
-    await send(p.app, k);
-    const res = await send(p.app, k, message(k, "sms", "Another body."));
+    await send(p, k);
+    const res = await send(p, k, message(k, "sms", "Another body."));
     expect(res.status).toBe(409);
     expect(SendMessageError.parse(await res.json())).toEqual({
       error: "key_conflict",
@@ -146,9 +207,9 @@ describe("response table", () => {
 
   test("429 rate_limited with Retry-After over the quota; a token refills after 1/rate s", async () => {
     const p = provider({ chaos: { ratePerSecond: 2, burst: 2 } });
-    expect((await send(p.app, key(10))).status).toBe(202);
-    expect((await send(p.app, key(11))).status).toBe(202);
-    const limited = await send(p.app, key(12));
+    expect((await send(p, key(10))).status).toBe(202);
+    expect((await send(p, key(11))).status).toBe(202);
+    const limited = await send(p, key(12));
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBe("1");
     expect(SendMessageError.parse(await limited.json())).toEqual({
@@ -157,9 +218,9 @@ describe("response table", () => {
       retryAfterSeconds: 1,
     });
     p.clock.advance(499);
-    expect((await send(p.app, key(12))).status).toBe(429);
+    expect((await send(p, key(12))).status).toBe(429);
     p.clock.advance(1);
-    expect((await send(p.app, key(12))).status).toBe(202);
+    expect((await send(p, key(12))).status).toBe(202);
     const l = await ledgerOf(p);
     expect(results(l)).toEqual([
       "accepted",
@@ -173,14 +234,14 @@ describe("response table", () => {
 
   test("429 Retry-After rounds up to whole seconds at a low rate", async () => {
     const p = provider({ chaos: { ratePerSecond: 0.25, burst: 1 } });
-    await send(p.app, key(13));
-    const limited = await send(p.app, key(14));
+    await send(p, key(13));
+    const limited = await send(p, key(14));
     expect(limited.headers.get("retry-after")).toBe("4");
   });
 
   test("503 unavailable: failed before acceptance, nothing accepted", async () => {
     const p = provider({ chaos: { failBeforeAccept: 1 } });
-    const res = await send(p.app, key(5));
+    const res = await send(p, key(5));
     expect(res.status).toBe(503);
     expect(SendMessageError.parse(await res.json())).toEqual({
       error: "unavailable",
@@ -195,7 +256,7 @@ describe("response table", () => {
   test("500 internal: ambiguous, the acceptance is recorded", async () => {
     const p = provider({ chaos: { failAfterAccept: 1 } });
     const k = key(6);
-    const res = await send(p.app, k);
+    const res = await send(p, k);
     expect(res.status).toBe(500);
     expect(SendMessageError.parse(await res.json())).toEqual({ error: "internal", attemptSeq: 1 });
     const l = await ledgerOf(p);
@@ -204,7 +265,7 @@ describe("response table", () => {
     expect(l.attempts[0]?.providerMessageId).toBe(l.acceptances[0]?.providerMessageId);
     // A keyed retry after the ambiguous 500 replays the same acceptance.
     await control(p, { chaos: { failAfterAccept: 0 } });
-    const retry = await send(p.app, k);
+    const retry = await send(p, k);
     expect(retry.status).toBe(200);
   });
 
@@ -219,7 +280,7 @@ describe("response table", () => {
       },
     });
     let settled = false;
-    const pending = send(p.app, key(7)).then((r) => {
+    const pending = send(p, key(7)).then((r) => {
       settled = true;
       return r;
     });
@@ -235,7 +296,7 @@ describe("response table", () => {
 
   test("latency is drawn from latencyMs and waited before every drawn response", async () => {
     const p = provider({ chaos: { latencyMs: { min: 20, max: 30 } } });
-    for (let i = 0; i < 20; i++) await send(p.app, key(100 + i));
+    for (let i = 0; i < 20; i++) await send(p, key(100 + i));
     expect(p.sleeps).toHaveLength(20);
     expect(p.sleeps.every((ms) => ms >= 20 && ms <= 30)).toBe(true);
     expect(new Set(p.sleeps).size).toBeGreaterThan(1);
@@ -247,7 +308,7 @@ describe("deduplication", () => {
     const p = provider();
     const k = key(20);
     const statuses = [];
-    for (let i = 0; i < 5; i++) statuses.push((await send(p.app, k)).status);
+    for (let i = 0; i < 5; i++) statuses.push((await send(p, k)).status);
     expect(statuses).toEqual([202, 200, 200, 200, 200]);
     const l = await ledgerOf(p);
     expect(l.acceptances).toHaveLength(1);
@@ -261,7 +322,7 @@ describe("deduplication", () => {
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     });
     const k = key(21);
-    const responses = await Promise.all(Array.from({ length: 25 }, () => send(p.app, k)));
+    const responses = await Promise.all(Array.from({ length: 25 }, () => send(p, k)));
     const bodies = await Promise.all(
       responses.map(async (r) => SendMessageAccepted.parse(await r.json())),
     );
@@ -280,19 +341,19 @@ describe("deduplication", () => {
       sleep: () => (calls++ === 0 ? new Promise<void>(() => {}) : Promise.resolve()),
     });
     const k = key(22);
-    void send(p.app, k);
+    void send(p, k);
     await new Promise((r) => setTimeout(r, 5));
     await control(p, { chaos: { hangAfterAccept: 0 } });
-    expect((await send(p.app, k)).status).toBe(200);
+    expect((await send(p, k)).status).toBe(200);
     expect((await ledgerOf(p)).acceptances).toHaveLength(1);
   });
 
   test("unkeyed: duplicates are separate acceptances with the same clientReference", async () => {
     const p = provider({ mode: "unkeyed" });
     const k = key(23);
-    const responses = await Promise.all([send(p.app, k), send(p.app, k), send(p.app, k)]);
+    const responses = await Promise.all([send(p, k), send(p, k), send(p, k)]);
     expect(responses.map((r) => r.status)).toEqual([202, 202, 202]);
-    const changed = await send(p.app, k, message(k, "sms", "Another body."));
+    const changed = await send(p, k, message(k, "sms", "Another body."));
     expect(changed.status).toBe(202);
     const l = await ledgerOf(p);
     expect(l.acceptances).toHaveLength(4);
@@ -319,8 +380,8 @@ describe("ledger, control, health", () => {
       },
     });
     for (let i = 0; i < 30; i++) {
-      await send(p.app, key(i % 7), i % 5 === 0 ? message(key(i % 7), "sms", "Other.") : undefined);
-      await send(p.app, "nope");
+      await send(p, key(i % 7), i % 5 === 0 ? message(key(i % 7), "sms", "Other.") : undefined);
+      await send(p, "nope");
       p.clock.advance(100);
     }
     const res = await p.app.request("/v1/ledger");
@@ -382,14 +443,14 @@ describe("ledger, control, health", () => {
       chaos: { noReceipt: 0.5, burst: 10_000 },
       pendingReceipts: 0,
     });
-    await send(p.app, key(30));
-    await send(p.app, key(30));
+    await send(p, key(30));
+    await send(p, key(30));
     expect((await ledgerOf(p)).acceptances).toHaveLength(2);
     await control(p, { reset: true, mode: "keyed" });
     const l = await ledgerOf(p);
     expect(l).toMatchObject({ mode: "keyed", attempts: [], acceptances: [], pendingReceipts: 0 });
     // Ids never repeat after a reset (a receiver would drop a reused receiptId).
-    const after = SendMessageAccepted.parse(await (await send(p.app, key(30))).json());
+    const after = SendMessageAccepted.parse(await (await send(p, key(30))).json());
     expect(after.providerMessageId).not.toBe("pm-sms-1-0-1");
   });
 
@@ -399,8 +460,8 @@ describe("ledger, control, health", () => {
     const b = provider({ seed: 99, chaos });
     await control(a, { seed: 99, reset: true });
     for (let i = 0; i < 20; i++) {
-      await send(a.app, key(i));
-      await send(b.app, key(i));
+      await send(a, key(i));
+      await send(b, key(i));
     }
     const strip = (l: Ledger) => l.acceptances.map((x) => [x.terminalStatus, x.clientReference]);
     expect(strip(await ledgerOf(a))).toEqual(strip(await ledgerOf(b)));
@@ -420,10 +481,10 @@ describe("ledger, control, health", () => {
 
   test("receipt ids stay unique across a reset", async () => {
     const p = provider();
-    await send(p.app, key(40));
+    await send(p, key(40));
     const before = p.ledger.plannedReceipts().map((r) => r.receipt.receiptId);
     await control(p, { reset: true });
-    await send(p.app, key(40));
+    await send(p, key(40));
     const after = p.ledger.plannedReceipts().map((r) => r.receipt.receiptId);
     expect(after).toHaveLength(2);
     expect(after.filter((id) => before.includes(id))).toEqual([]);
@@ -481,7 +542,7 @@ describe("adversarial", () => {
       sleep: (ms) => (ms >= 60_000 ? hung : new Promise<void>((r) => setTimeout(r, ms))),
     });
     const k = key(50);
-    const pending = Array.from({ length: 60 }, () => send(p.app, k));
+    const pending = Array.from({ length: 60 }, () => send(p, k));
     await new Promise((r) => setTimeout(r, 30));
     resolveHang();
     const responses = await Promise.all(pending);
@@ -507,7 +568,7 @@ describe("adversarial", () => {
     });
     const k = key(51);
     const bodies = Array.from({ length: 30 }, (_, i) => message(k, "sms", i % 2 ? "B." : "A."));
-    const responses = await Promise.all(bodies.map((b) => send(p.app, k, b)));
+    const responses = await Promise.all(bodies.map((b) => send(p, k, b)));
     const l = await ledgerOf(p);
     expect(l.acceptances).toHaveLength(1);
     const seen = [];
@@ -529,7 +590,7 @@ describe("adversarial", () => {
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     });
     const k = key(52);
-    const responses = await Promise.all(Array.from({ length: 20 }, () => send(p.app, k)));
+    const responses = await Promise.all(Array.from({ length: 20 }, () => send(p, k)));
     const l = await ledgerOf(p);
     const seen = [];
     for (const r of responses) seen.push(await check(r, l));
@@ -564,7 +625,7 @@ describe("adversarial", () => {
   for (const [name, { body, headers }] of hostile) {
     test(`400 invalid_request with attemptSeq, nothing accepted: ${name}`, async () => {
       const p = provider();
-      const res = await send(p.app, k53, body, headers);
+      const res = await send(p, k53, body, headers);
       const l = await ledgerOf(p);
       expect(await check(res, l)).toEqual({ status: 400, attemptSeq: 1 });
       expect(results(l)).toEqual(["invalid"]);
@@ -574,7 +635,7 @@ describe("adversarial", () => {
 
   test("a JSON content type with parameters is still JSON", async () => {
     const p = provider();
-    const res = await send(p.app, k53, message(k53), {
+    const res = await send(p, k53, message(k53), {
       "content-type": "application/json; charset=utf-8",
     });
     expect(res.status).toBe(202);
@@ -584,21 +645,21 @@ describe("adversarial", () => {
     const p = provider();
     const k = key(54);
     const other = key(55);
-    const res = await send(p.app, k, { ...message(k), clientReference: other });
+    const res = await send(p, k, { ...message(k), clientReference: other });
     expect(res.status).toBe(202);
     const l = await ledgerOf(p);
     expect(l.acceptances[0]).toMatchObject({ idempotencyKey: k, clientReference: other });
     expect(l.attempts[0]).toMatchObject({ idempotencyKey: k, clientReference: other });
     expect(p.ledger.plannedReceipts().every((r) => r.receipt.clientReference === other)).toBe(true);
     // Keyed: the same key with the matching clientReference is another payload.
-    expect((await send(p.app, k)).status).toBe(409);
+    expect((await send(p, k)).status).toBe(409);
   });
 
   test("a payload that is equal after parsing is a replay, whatever its JSON formatting", async () => {
     const p = provider();
     const k = key(56);
     const m = message(k);
-    expect((await send(p.app, k, m)).status).toBe(202);
+    expect((await send(p, k, m)).status).toBe(202);
     const reordered = JSON.stringify({
       clientReference: m.clientReference,
       body: m.body,
@@ -606,7 +667,7 @@ describe("adversarial", () => {
       to: m.to,
       channel: m.channel,
     });
-    expect((await send(p.app, k, ` ${reordered} `)).status).toBe(200);
+    expect((await send(p, k, ` ${reordered} `)).status).toBe(200);
   });
 
   test("control errors never parse as SendMessageError and never add an attempt", async () => {

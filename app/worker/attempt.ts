@@ -17,6 +17,9 @@ export function attemptWrite(cls: ProviderClass, providerMessageId: string | nul
     case "definite_reject":
       // 400 invalid_request: the same request can never succeed.
       return { toState: "failed", ambiguous: false };
+    case "mode_mismatch":
+      // 412: not accepted, the provider's mode is not the worker's. The worker stops after this.
+      return { toState: "queued", ambiguous: false };
     case "retryable":
       // 429 / 503: not accepted. queued(n + 1), or failed/unknown past the attempt limit.
       return { toState: "queued", ambiguous: false };

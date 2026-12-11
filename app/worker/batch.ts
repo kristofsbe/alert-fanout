@@ -6,10 +6,14 @@
 // left `queued`; otherwise it throws and the message comes back. Deliveries another worker holds
 // are left to it or to the reaper.
 //
-// Mode safety: the worker calls one provider and is told its mode (PROVIDER_MODE). A batch whose
-// alert froze another mode for this channel is not touched: nothing is claimed or sent, the
-// handler throws, and the message is requeued (a worker with the right mode may take it) until the
-// delivery limit dead-letters it. Its deliveries stay `queued`, so progress shows them as not done.
+// Mode safety: the worker calls one provider and is told its mode (PROVIDER_MODE); at startup it
+// checks the provider's live channel and mode (provider-check.ts). A batch whose alert froze
+// another mode for this channel is not touched: nothing is claimed or sent, the handler throws,
+// and the message is requeued (a worker with the right mode may take it) until the delivery limit
+// dead-letters it. Its deliveries stay `queued`, so progress shows them as not done. Every send
+// names PROVIDER_MODE; if the provider's live mode changed since startup it answers 412
+// mode_mismatch without accepting. The delivery goes back to queued(n + 1) (not sent) and the
+// worker calls `onFatal`: a configuration error for the channel, so the process stops.
 import type { Channel } from "../../contracts/alerts.ts";
 import type { ProviderMode } from "../../contracts/fake-provider.ts";
 import type { BatchMessage } from "../../adapters/broker/messages.ts";
@@ -50,6 +54,11 @@ export type WorkerDeps = {
   maxRetryAfterMs: number;
   /** Bounds the deliveries in flight across all batches of this process. */
   limit: <T>(task: () => Promise<T>) => Promise<T>;
+  /**
+   * The provider refused a send for this worker's mode (412). Called once per refused send; the
+   * caller stops the worker (abort `signal`, exit non-zero).
+   */
+  onFatal: (e: Error) => void;
   /** Failpoint after_provider_accept: runs after a 2xx acceptance, before record_attempt. */
   afterAccept: () => void;
   /** Proof scenarios only: wait this long between the provider's answer and record_attempt. */
@@ -173,6 +182,7 @@ async function deliver(d: WorkerDeps, deliveryId: number): Promise<Settled> {
     let write: AttemptWrite;
     let detail: string;
     let retryAfterMs = 0;
+    let fatal: ModeMismatchError | undefined;
     const modeMismatch = c.mode !== d.providerMode;
     if (modeMismatch) {
       // The batch check makes this unreachable (the mode is frozen on the alert). Never send:
@@ -189,6 +199,11 @@ async function deliver(d: WorkerDeps, deliveryId: number): Promise<Settled> {
       const sent = await d.provider.send(key.value, message, { timeoutMs: d.sendTimeoutMs });
       const cls = classifyProviderResult(sent.result);
       if (cls === "accepted") d.afterAccept();
+      if (cls === "mode_mismatch") {
+        fatal = new ModeMismatchError(
+          `provider refused a send for ${d.channel}: live mode ${sent.providerMode ?? "unknown"}, PROVIDER_MODE ${d.providerMode}`,
+        );
+      }
       write = attemptWrite(cls, sent.providerMessageId);
       detail = describeResult(sent.result);
       if (sent.retryAfterSeconds !== null) {
@@ -208,6 +223,17 @@ async function deliver(d: WorkerDeps, deliveryId: number): Promise<Settled> {
       worker: d.workerId,
       detail,
     });
+    if (fatal !== undefined) {
+      d.log("provider mode mismatch: stopping", {
+        deliveryId,
+        attemptNo,
+        applied: r.applied,
+        state: r.state,
+        detail,
+      });
+      d.onFatal(fatal);
+      return { state: r.state, attempts, mine: r.applied };
+    }
     if (!r.applied) {
       // Stale: the lease expired and the reaper (or a receipt) moved the delivery on.
       d.log("attempt write rejected", {

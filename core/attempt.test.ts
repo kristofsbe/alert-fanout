@@ -57,6 +57,12 @@ describe("nextAttempt: the design table", () => {
     expect(next(sending(2), result(2, "retryable"), unkeyed)).toEqual(queued(3));
   });
 
+  it("412 mode_mismatch: not sent, like 429/503; uncertainty is kept, never added", () => {
+    expect(next(sending(1), result(1, "mode_mismatch"), keyed)).toEqual(queued(2));
+    expect(next(sending(1), result(1, "mode_mismatch"), unkeyed)).toEqual(queued(2));
+    expect(next(sending(2, true), result(2, "mode_mismatch"), keyed)).toEqual(queued(3, true));
+  });
+
   it("keyed: sending(n) -> queued(n+1) on an ambiguous result, now uncertain", () => {
     expect(next(sending(1), result(1, "ambiguous"), keyed)).toEqual(queued(2, true));
   });
@@ -140,6 +146,7 @@ describe("nextAttempt: the design table", () => {
       for (const r of [
         "accepted",
         "definite_reject",
+        "mode_mismatch",
         "retryable",
         "ambiguous",
         "key_conflict",
@@ -221,6 +228,7 @@ const arbEvent = (n: number): fc.Arbitrary<AttemptEvent> => {
       result: fc.constantFrom<ProviderClass>(
         "accepted",
         "definite_reject",
+        "mode_mismatch",
         "retryable",
         "key_conflict",
         "ambiguous",

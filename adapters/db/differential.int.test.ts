@@ -71,6 +71,7 @@ const Case = fc
     result: fc.constantFrom<ProviderClass>(
       "accepted",
       "definite_reject",
+      "mode_mismatch",
       "retryable",
       "ambiguous",
       "key_conflict",
@@ -121,6 +122,7 @@ const TO_STATE = {
   accepted: { toState: "accepted", ambiguous: false },
   definite_reject: { toState: "failed", ambiguous: false },
   retryable: { toState: "queued", ambiguous: false },
+  mode_mismatch: { toState: "queued", ambiguous: false },
   ambiguous: { toState: "queued", ambiguous: true },
   key_conflict: { toState: "unknown", ambiguous: false },
 } as const;

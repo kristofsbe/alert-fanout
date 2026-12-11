@@ -11,9 +11,25 @@ export type ProviderMode = z.infer<typeof ProviderMode>;
 /** Hex SHA-256 of (alert, resident, channel). Sent as `Idempotency-Key` and echoed as `clientReference`. */
 export const DeliveryKeyHex = z.string().regex(/^[0-9a-f]{64}$/);
 
+// ---- GET /v1/health -----------------------------------------------------------------------
+
+/** The provider's live channel and mode. A worker checks both at startup and refuses to run on a mismatch. */
+export const ProviderHealth = z.strictObject({
+  status: z.literal("ok"),
+  channel: Channel,
+  mode: ProviderMode,
+});
+export type ProviderHealth = z.infer<typeof ProviderHealth>;
+
 // ---- POST /v1/messages -------------------------------------------------------------------
 // Header `Idempotency-Key: <DeliveryKeyHex>` is required in both modes (in unkeyed mode the
 // provider ignores it for deduplication; the ledger still records it for the oracle).
+// Header `Expected-Provider-Mode: <ProviderMode>` is required: the mode the sender relies on. A
+// missing or different value gets `412 mode_mismatch` before anything else is checked, and
+// nothing is accepted.
+
+/** Lower case, as Hono and fetch report header names. */
+export const EXPECTED_MODE_HEADER = "expected-provider-mode";
 
 export const SendMessageRequest = z.strictObject({
   channel: Channel,
@@ -41,18 +57,29 @@ export type SendMessageAccepted = z.infer<typeof SendMessageAccepted>;
  * acceptance, and only when the body parses with this schema (it carries the ledger's attemptSeq,
  * so an intermediary's 4xx/5xx page never qualifies). Everything else is uncertain, including
  * 409 key_conflict: in keyed mode it means the key already has an acceptance.
+ * 412 mode_mismatch: the sender's expected mode is missing or is not the provider's live mode.
  */
 export const SendMessageError = z.strictObject({
-  error: z.enum(["invalid_request", "key_conflict", "rate_limited", "unavailable", "internal"]),
+  error: z.enum([
+    "invalid_request",
+    "mode_mismatch",
+    "key_conflict",
+    "rate_limited",
+    "unavailable",
+    "internal",
+  ]),
   /** Sequence of the provider's ledger attempt that produced this response. */
   attemptSeq: z.number().int().positive(),
   retryAfterSeconds: z.number().int().nonnegative().optional(),
+  /** Set with mode_mismatch: the provider's live mode. */
+  providerMode: ProviderMode.optional(),
 });
 export type SendMessageError = z.infer<typeof SendMessageError>;
 
 /** HTTP status → the `error` value that, together, prove this attempt added no acceptance. */
 export const PROVES_NO_NEW_ACCEPTANCE = {
   400: "invalid_request",
+  412: "mode_mismatch",
   429: "rate_limited",
   503: "unavailable",
 } as const satisfies Partial<Record<number, SendMessageError["error"]>>;
@@ -95,6 +122,7 @@ export const AttemptResult = z.enum([
   "accepted_then_failed",
   "accepted_then_hung",
   "invalid",
+  "mode_mismatch",
 ]);
 export type AttemptResult = z.infer<typeof AttemptResult>;
 

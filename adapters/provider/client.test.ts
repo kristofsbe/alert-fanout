@@ -2,12 +2,17 @@
 // of the response table in docs/fake-provider-contract.md classifies as core/provider-result.ts
 // says, plus what an intermediary or a dead connection can produce.
 import { describe, expect, test } from "vite-plus/test";
-import type { ProviderMode } from "../../contracts/fake-provider.ts";
+import { EXPECTED_MODE_HEADER, type ProviderMode } from "../../contracts/fake-provider.ts";
 import { deliveryKey } from "../../core/key.ts";
 import { classifyProviderResult } from "../../core/provider-result.ts";
 import { createFakeProvider } from "../../app/fake-provider/app.ts";
 import type { ChaosPatch } from "../../app/fake-provider/ledger.ts";
-import { createProviderClient, type Fetch, type ProviderMessage } from "./client.ts";
+import {
+  createProviderClient,
+  ProviderUnavailableError,
+  type Fetch,
+  type ProviderMessage,
+} from "./client.ts";
 
 const T0 = Date.UTC(2026, 0, 1);
 const BASE = "http://provider.test";
@@ -26,7 +31,12 @@ const message = (body = "Test alert body."): ProviderMessage => ({
   body,
 });
 
-function setup(mode: ProviderMode = "keyed", chaos: ChaosPatch = {}, hang = false) {
+function setup(
+  mode: ProviderMode = "keyed",
+  chaos: ChaosPatch = {},
+  hang = false,
+  expectedMode: ProviderMode = mode,
+) {
   const provider = createFakeProvider({
     channel: "sms",
     mode,
@@ -41,7 +51,8 @@ function setup(mode: ProviderMode = "keyed", chaos: ChaosPatch = {}, hang = fals
     seen.push(new Request(url, init));
     return provider.app.request(url, init);
   };
-  return { provider, seen, client: createProviderClient({ baseUrl: BASE, fetch: inProcess }) };
+  const client = createProviderClient({ baseUrl: BASE, expectedMode, fetch: inProcess });
+  return { provider, seen, client };
 }
 
 describe("contract rows", () => {
@@ -106,6 +117,22 @@ describe("contract rows", () => {
     expect(provider.ledger.snapshot().acceptances).toHaveLength(1);
   });
 
+  test("412 mode_mismatch (keyed sender, unkeyed provider) -> mode_mismatch, nothing accepted", async () => {
+    const { client, provider } = setup("unkeyed", {}, false, "keyed");
+    const r = await client.send(key(1), message(), TIMEOUT);
+    expect(r.result).toEqual({
+      kind: "response",
+      status: 412,
+      body: { kind: "error", error: "mode_mismatch" },
+    });
+    expect(classifyProviderResult(r.result)).toBe("mode_mismatch");
+    expect(r).toMatchObject({ providerMessageId: null, retryAfterSeconds: null });
+    expect(r.providerMode).toBe("unkeyed");
+    const l = provider.ledger.snapshot();
+    expect(l.attempts.map((a) => a.result)).toEqual(["mode_mismatch"]);
+    expect(l.acceptances).toEqual([]);
+  });
+
   test("a hang beyond timeoutMs (accepted, response held) -> ambiguous timeout", async () => {
     const { client, provider } = setup("unkeyed", { hangAfterAccept: 1 }, true);
     const started = Date.now();
@@ -119,7 +146,7 @@ describe("contract rows", () => {
 
 describe("what the contract does not cover", () => {
   const stub = (res: () => Promise<Response>) =>
-    createProviderClient({ baseUrl: BASE, fetch: () => res() });
+    createProviderClient({ baseUrl: BASE, expectedMode: "keyed", fetch: () => res() });
 
   test("a load balancer's 503 HTML page is ambiguous, not retryable", async () => {
     const client = stub(
@@ -138,6 +165,13 @@ describe("what the contract does not cover", () => {
     const client = stub(async () => Response.json({ error: "unavailable" }, { status: 503 }));
     const r = await client.send(key(1), message(), TIMEOUT);
     expect(classifyProviderResult(r.result)).toBe("ambiguous");
+  });
+
+  test("a 412 without a contract body is ambiguous, not mode_mismatch", async () => {
+    const client = stub(async () => new Response("Precondition Failed", { status: 412 }));
+    const r = await client.send(key(1), message(), TIMEOUT);
+    expect(classifyProviderResult(r.result)).toBe("ambiguous");
+    expect(r.providerMode).toBeNull();
   });
 
   test("a reset connection -> ambiguous reset", async () => {
@@ -170,10 +204,44 @@ describe("the key", () => {
     });
   });
 
+  test("every send carries the expected mode", async () => {
+    const { client, seen } = setup("unkeyed");
+    await client.send(key(8), message(), TIMEOUT);
+    expect(seen[0]?.headers.get(EXPECTED_MODE_HEADER)).toBe("unkeyed");
+  });
+
   test("a plain string is not a key", async () => {
     const { client } = setup();
     // @ts-expect-error send() takes only a DeliveryIdempotencyKey, never a plain string
     const r = await client.send("a".repeat(64), message(), TIMEOUT);
     expect(r.result.kind).toBe("response");
+  });
+});
+
+describe("info: the provider's live channel and mode", () => {
+  test("reads GET /v1/health, and follows a live mode change", async () => {
+    const { client, provider, seen } = setup("keyed");
+    expect(await client.info(TIMEOUT)).toEqual({ channel: "sms", mode: "keyed" });
+    expect(seen[0]?.method).toBe("GET");
+    expect(seen[0]?.url).toBe(`${BASE}/v1/health`);
+    provider.ledger.control({ mode: "unkeyed" });
+    expect(await client.info(TIMEOUT)).toEqual({ channel: "sms", mode: "unkeyed" });
+  });
+
+  test("throws ProviderUnavailableError when the answer is not a contract health body", async () => {
+    const bodies = [
+      () => Promise.resolve(new Response("<html>502</html>", { status: 502 })),
+      () => Promise.resolve(Response.json({ status: "ok", channel: "sms" })),
+      () =>
+        Promise.resolve(
+          Response.json({ status: "ok", channel: "sms", mode: "keyed" }, { status: 500 }),
+        ),
+      () => Promise.reject(new TypeError("fetch failed")),
+      () => Promise.resolve(new Response(new ReadableStream({ start() {} }))),
+    ];
+    for (const res of bodies) {
+      const client = createProviderClient({ baseUrl: BASE, expectedMode: "keyed", fetch: res });
+      await expect(client.info({ timeoutMs: 50 })).rejects.toBeInstanceOf(ProviderUnavailableError);
+    }
   });
 });

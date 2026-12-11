@@ -13,15 +13,21 @@ The fake providers stand in for an SMS, an email and a push provider. One proces
 
 Keyed mode stores key and acceptance in one step (one map write in a single-threaded process), so a concurrent retry of the same key either sees the first acceptance or is the first acceptance.
 
+The mode is live: `POST /v1/_control` can change it. A sender never trusts its own configuration alone:
+
+- `GET /v1/health` returns `ProviderHealth` `{ status: "ok", channel, mode }` with the live values. A channel worker reads it at startup and refuses to start (exit 1) if the channel or the mode is not its `CHANNEL` and `PROVIDER_MODE`.
+- Every send carries `Expected-Provider-Mode: keyed|unkeyed`, the mode the sender relies on. A missing or different value gets `412 mode_mismatch` before the key, the body or the quota are looked at: nothing is accepted. The worker records the delivery as not sent (`queued(n + 1)`) and stops (exit 1): it is a configuration error for the channel, not a property of the delivery.
+
 ## Send: `POST /v1/messages`
 
-Request: `Idempotency-Key: <64 hex>` header and `SendMessageRequest` body. `clientReference` is the same delivery key; the provider echoes it in every receipt.
+Request: `Idempotency-Key: <64 hex>` and `Expected-Provider-Mode: <mode>` headers and `SendMessageRequest` body. `clientReference` is the same delivery key; the provider echoes it in every receipt.
 
 | Response                                                    | Meaning                                                       | Ledger                                      |
 | ----------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------- |
 | `202 SendMessageAccepted`                                   | accepted                                                      | acceptance + attempt `accepted`             |
 | `200 SendMessageAccepted { replayed: true }`                | keyed duplicate                                               | attempt `replayed`                          |
 | `400 { error: "invalid_request", attemptSeq }`              | bad body or header                                            | attempt `invalid`                           |
+| `412 { error: "mode_mismatch", attemptSeq, providerMode }`  | expected mode missing or not the live mode; checked first     | attempt `mode_mismatch`                     |
 | `409 { error: "key_conflict", attemptSeq }`                 | keyed, the key already has an acceptance with another payload | attempt `key_conflict`                      |
 | `429 { error: "rate_limited", attemptSeq }` + `Retry-After` | over the provider quota                                       | attempt `rate_limited`                      |
 | `503 { error: "unavailable", attemptSeq }`                  | failed before acceptance                                      | attempt `failed_before_accept`              |
@@ -31,7 +37,7 @@ Request: `Idempotency-Key: <64 hex>` header and `SendMessageRequest` body. `clie
 What proves what:
 
 - Only a 2xx with a `SendMessageAccepted` body proves acceptance.
-- Only these exact pairs prove that **this attempt** added no acceptance: `400` + `invalid_request`, `429` + `rate_limited`, `503` + `unavailable`, each with a body that parses as `SendMessageError` (it carries the ledger's `attemptSeq`). They say nothing about earlier attempts of the same key.
+- Only these exact pairs prove that **this attempt** added no acceptance: `400` + `invalid_request`, `412` + `mode_mismatch`, `429` + `rate_limited`, `503` + `unavailable`, each with a body that parses as `SendMessageError` (it carries the ledger's `attemptSeq`). They say nothing about earlier attempts of the same key.
 - Everything else is uncertain: `409 key_conflict` (the key already has an acceptance), `500`, any other status, any body that does not parse (for example a load balancer's error page), a reset connection or a timeout.
 
 ## Receipts
@@ -50,7 +56,7 @@ Receiver rules this contract implies (enforced in the database by `apply_receipt
 
 - `GET /v1/ledger` returns `Ledger`: every attempt, every acceptance with its authoritative outcome, and the number of receipts still pending.
 - `POST /v1/_control` with `ControlRequest`: set mode, seed and chaos, pause or resume receipts, reset.
-- `GET /v1/health` returns 200 once the provider accepts requests.
+- `GET /v1/health` returns 200 with `ProviderHealth` (live channel and mode) once the provider accepts requests.
 
 ## Oracle checks the proof scenarios make
 

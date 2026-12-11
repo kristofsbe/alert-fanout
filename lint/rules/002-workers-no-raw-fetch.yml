@@ -2,7 +2,7 @@
 id: workers-no-raw-fetch
 language: TypeScript
 severity: error
-message: Workers call providers only through adapters/providers (it requires a DeliveryIdempotencyKey). No raw fetch.
+message: Workers call providers only through adapters/provider (it requires a DeliveryIdempotencyKey). No raw fetch.
 files:
   - "app/workers/**/*.ts"
 rule:

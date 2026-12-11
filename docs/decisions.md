@@ -102,3 +102,16 @@ Parked:
 
 - The PR #10 verifier found two places where the TS rules and the Quint model disagreed when a receipt had already arrived for a `sending` delivery: keyed ambiguous results (TS retried, Quint accepted) and 429/503 at the attempt limit with `uncertain` set (Quint stayed `unknown`).
 - Rule now in both, and in `docs/design.md`: an existing outcome proves acceptance, so any worker result or reaped lease for the current `sending` attempt ends `accepted`.
+
+## D10 · Broker adapter findings (2026-12-11)
+
+- rabbitmq-client 5.2 declares a publisher `onReturn` option but never calls it. The publisher listens to the `basic.return` event and waits one more turn after the confirm, so a returned message is never reported as published.
+- Consumers declare their queue passively: a mismatched active declare fails and retries forever.
+- RabbitMQ 4.3 counts a redelivery after a dead connection in `x-delivery-count`, so a message that keeps crashing its worker is dead-lettered after the limit. Per-delivery state in the database keeps the rest of its batch safe.
+- Queues dead-letter `at-least-once` with `x-overflow: reject-publish`. Changing the delivery limit of an existing queue needs a new queue name.
+
+## D11 · Database layer review (2026-12-11)
+
+- The PR #12 verifier found a deadlock: concurrent batch claims and the reaper locked shared progress-counter rows in different orders. All of them now lock deliveries in counter-row order.
+- A lease that ends exactly at `now` counts as expired, as in `core/attempt.ts`.
+- `af_app` passes the clock (`p_now`, lease deadlines) to the functions, so it could reap a lease that is still live. Kept: the protocol stays safe (the delivery becomes uncertain; keyed retries with the same key, unkeyed stops at `unknown`), and tests drive time explicitly.

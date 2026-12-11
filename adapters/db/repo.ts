@@ -494,3 +494,41 @@ export async function listUnreachable(
     outcomeState: r.outcome_state,
   }));
 }
+
+export type ResidentDot = { id: number; lon: number; lat: number; channels: Channel[] };
+
+/**
+ * Up to `limit` residents inside the bbox (WGS84 degrees, border included), by id. The seed
+ * places residents at random, so the lowest ids are an even sample of a crowded bbox.
+ */
+export async function residentsInBbox(
+  sql: Queryable,
+  bbox: { west: number; south: number; east: number; north: number },
+  limit: number,
+): Promise<ResidentDot[]> {
+  const rows = await sql<{ id: number; lon: number; lat: number; channels: Channel[] }[]>`
+    select id, ST_X(location) as lon, ST_Y(location) as lat, channels::text[] as channels
+      from residents
+     where location && ST_MakeEnvelope(${bbox.west}, ${bbox.south}, ${bbox.east}, ${bbox.north}, 4326)
+     order by id
+     limit ${limit}`;
+  return rows.map((r) => ({
+    id: num(r.id),
+    lon: Number(r.lon),
+    lat: Number(r.lat),
+    channels: r.channels,
+  }));
+}
+
+export type AreaMultiPolygon = { type: "MultiPolygon"; coordinates: [number, number][][][] };
+
+/** The alert's stored area as GeoJSON; undefined when the alert does not exist. */
+export async function alertArea(
+  sql: Queryable,
+  alertId: string,
+): Promise<AreaMultiPolygon | undefined> {
+  const rows = await sql<{ area: string }[]>`
+    select ST_AsGeoJSON(area) as area from alerts where id = ${alertId}`;
+  const row = rows[0];
+  return row === undefined ? undefined : (JSON.parse(row.area) as AreaMultiPolygon);
+}

@@ -6,10 +6,13 @@ import { z, type ZodType } from "zod";
 import {
   Channel,
   CreateAlertRequest,
+  ResidentsQuery,
+  type AlertDetail,
   type AlertProgress,
   type CreateAlertAccepted,
   type ProblemBody,
   type ReceiptQueued,
+  type ResidentsPage,
   type UnreachablePage,
 } from "../../contracts/alerts.ts";
 import { Receipt } from "../../contracts/fake-provider.ts";
@@ -33,6 +36,13 @@ export type AlertsPort = {
     alertId: string,
     page: { afterId: number; limit: number },
   ): Promise<UnreachablePage["items"] | undefined>;
+  /** The stored area; undefined when the alert does not exist. */
+  area(alertId: string): Promise<AlertDetail["area"] | undefined>;
+};
+
+export type ResidentsPort = {
+  /** Up to `limit` residents inside the bbox (border included), by id. */
+  inBbox(bbox: ResidentsQuery["bbox"], limit: number): Promise<ResidentsPage["items"]>;
 };
 
 export type ReceiptsPort = {
@@ -42,6 +52,7 @@ export type ReceiptsPort = {
 
 export type ApiDeps = {
   alerts: AlertsPort;
+  residents: ResidentsPort;
   receipts: ReceiptsPort;
   /** How often the SSE stream re-reads the counters. @default 500 */
   progressIntervalMs?: number;
@@ -95,6 +106,13 @@ export function createApp(deps: ApiDeps) {
       }
       const body: CreateAlertAccepted = { alertId, status: "accepted" };
       return c.json(body, 202);
+    })
+    .get("/alerts/:id", parsed("param", AlertParam), async (c) => {
+      const alertId = c.req.valid("param").id;
+      const area = await deps.alerts.area(alertId);
+      if (area === undefined) return c.json(problem("alert not found"), 404);
+      const body: AlertDetail = { alertId, area };
+      return c.json(body, 200);
     })
     .get("/alerts/:id/progress", parsed("param", AlertParam), async (c) => {
       const progress = await deps.alerts.progress(c.req.valid("param").id);
@@ -153,6 +171,13 @@ export function createApp(deps: ApiDeps) {
         return c.json(body, 200);
       },
     )
+    .get("/residents", parsed("query", ResidentsQuery), async (c) => {
+      const { bbox, limit } = c.req.valid("query");
+      // One more than asked: tells whether more residents lie inside the bbox.
+      const found = await deps.residents.inBbox(bbox, limit + 1);
+      const body: ResidentsPage = { items: found.slice(0, limit), truncated: found.length > limit };
+      return c.json(body, 200);
+    })
     .post(
       "/receipts/:channel",
       parsed("param", ChannelParam),

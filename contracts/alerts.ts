@@ -105,3 +105,63 @@ export type UnreachablePage = z.infer<typeof UnreachablePage>;
 /** 202 body of POST /receipts/:channel. */
 export const ReceiptQueued = z.strictObject({ status: z.literal("queued") });
 export type ReceiptQueued = z.infer<typeof ReceiptQueued>;
+
+/** GET /alerts/:id: the alert's area as stored (ST_Multi of the posted area). */
+export const AlertDetail = z.strictObject({
+  alertId: z.uuid(),
+  area: MultiPolygonGeometry,
+});
+export type AlertDetail = z.infer<typeof AlertDetail>;
+
+/** Most residents one GET /residents returns. */
+export const RESIDENTS_LIMIT_MAX = 5000;
+
+/** Plain decimal: no hex, no exponent, no Infinity, no empty part. */
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)$/;
+
+/** `west,south,east,north` in WGS84 degrees; west < east (no antimeridian), south < north. */
+export const Bbox = z
+  .string()
+  .transform((s, ctx) => {
+    const parts = s.split(",").map((p) => p.trim());
+    if (parts.length !== 4 || parts.some((p) => !DECIMAL.test(p))) {
+      ctx.addIssue({ code: "custom", message: "bbox must be four numbers: west,south,east,north" });
+      return z.NEVER;
+    }
+    const [west, south, east, north] = parts.map(Number) as [number, number, number, number];
+    return { west, south, east, north };
+  })
+  .pipe(
+    z
+      .object({
+        west: z.number().min(-180).max(180),
+        south: z.number().min(-90).max(90),
+        east: z.number().min(-180).max(180),
+        north: z.number().min(-90).max(90),
+      })
+      .refine((b) => b.west < b.east && b.south < b.north, {
+        message: "bbox needs west < east and south < north",
+      }),
+  );
+export type Bbox = z.infer<typeof Bbox>;
+
+/** GET /residents?bbox=w,s,e,n&limit=N */
+export const ResidentsQuery = z.object({
+  bbox: Bbox,
+  limit: z.coerce.number().int().min(1).max(RESIDENTS_LIMIT_MAX).default(RESIDENTS_LIMIT_MAX),
+});
+export type ResidentsQuery = z.infer<typeof ResidentsQuery>;
+
+/** Synthetic residents inside the bbox, by id; `truncated` when more lie inside than `limit`. */
+export const ResidentsPage = z.strictObject({
+  items: z.array(
+    z.strictObject({
+      id: z.number().int().positive(),
+      lon: z.number().min(-180).max(180),
+      lat: z.number().min(-90).max(90),
+      channels: z.array(Channel).min(1),
+    }),
+  ),
+  truncated: z.boolean(),
+});
+export type ResidentsPage = z.infer<typeof ResidentsPage>;

@@ -21,3 +21,12 @@ export async function typedResponse(): Promise<string | undefined> {
   const missing: unknown = body.error;
   return missing === undefined ? body.alertId : undefined;
 }
+
+export async function typedResidents(): Promise<number> {
+  const res = await client.residents.$get({ query: { bbox: "4.4,50.98,4.55,51.08", limit: "10" } });
+  if (res.status !== 200) return 0;
+  const body = await res.json();
+  // @ts-expect-error a resident dot has no address
+  const address: unknown = body.items[0]?.address;
+  return address === undefined ? body.items.length : 0;
+}

@@ -2,13 +2,17 @@
 
 An area-based alerting service that notifies synthetic residents registered inside a drawn polygon by SMS, email, and push.
 
+![The operator draws two parcels over the synthetic residents, sends an alert, and watches the counters climb and the unreachable list fill](docs/media/demo.gif)
+
+Full recording: [docs/media/demo.mp4](docs/media/demo.mp4). Run it yourself with `vp run demo` (see [Quick start](#quick-start)).
+
 **Claim:** at most one provider acceptance per delivery key `(alert, resident, channel)` — even when workers or the outbox dispatcher crash at the worst moment — whenever the provider deduplicates on an idempotency key (`keyed` mode). When a provider does not deduplicate (`unkeyed` mode), an uncertain send is never blindly retried; it stays visible as `unknown` until a delivery receipt resolves it.
 
 ## Key numbers
 
 - **0 duplicate provider acceptances** per delivery key across every proof scenario, including `SIGKILL` crashes in workers and the dispatcher.
-- **9 proof scenarios** covering end-to-end fan-out, worker crashes, dispatcher crashes, receipt chaos, operator UI, API validation, fake-provider contract, local stack, and local benchmarking.
-- **212 unit tests** (including 21 pure `fast-check` properties at 10,000 runs each), **78 integration tests** against real containers, and **20,000 simulated Quint runs** per provider mode.
+- **10 proof scenarios** covering end-to-end fan-out (with one OpenTelemetry trace per alert), worker crashes, dispatcher crashes, receipt chaos, operator UI, API validation, fake-provider contract, provider mode safety, local stack, and local benchmarking.
+- **315 unit tests** (including 21 pure `fast-check` properties at 10,000 runs each), **92 integration tests** against real containers, and **20,000 simulated Quint runs** per provider mode.
 - **1,375 deliveries** to 782 synthetic residents (border resident included) in `alert-send`; **35,422 deliveries** to 20,000 residents with 0 duplicates in `bench-local`.
 
 ## Reviewer checklist
@@ -22,7 +26,7 @@ An area-based alerting service that notifies synthetic residents registered insi
 
 ## Claims and proof
 
-Every invariant below is enforced in code or SQL and checked by automated tests or end-to-end proof scenarios. Full scenario results and verification counts are in [docs/proof.md](docs/proof.md). Upcoming releases (starting with `v0.1.0`) will attach a signed-off `proof-pack.zip` built by [.github/workflows/release.yml](.github/workflows/release.yml).
+Every invariant below is enforced in code or SQL and checked by automated tests or end-to-end proof scenarios. Full scenario results and verification counts are in [docs/proof.md](docs/proof.md). Each release, starting with `v0.1.0`, attaches a `proof-pack.zip` built by [.github/workflows/release.yml](.github/workflows/release.yml) on the [releases page](https://github.com/kristofsbe/alert-fanout/releases).
 
 | Invariant                                                   | Enforced by                                                                   | File                                                                                                | Proof                           |
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------- |
@@ -44,6 +48,14 @@ vp install
 vp run verify
 ```
 
+To run the whole system on this machine with 5,000 synthetic residents (Docker required; the command prints the UI URL and stops every process and container on Ctrl-C):
+
+```sh
+vp run demo
+```
+
+The map uses the OpenFreeMap basemap; `vp run demo --blank` keeps an offline blank style.
+
 To build and preview the operator UI on `http://localhost:4173` against a running local API on `http://127.0.0.1:3000`:
 
 ```sh
@@ -52,7 +64,7 @@ API_URL=http://127.0.0.1:3000 vp run ui:dev
 
 ## Verify it yourself
 
-`vp run verify` runs formatting, type-aware lint (including React hooks and accessibility rules for `app/ui`), TypeScript checks, all 212 unit tests, ast-grep rules and canaries, Quint model simulation, gitleaks secret scanning, workflow linting, and Terraform validation.
+`vp run verify` runs formatting, type-aware lint (including React hooks and accessibility rules for `app/ui`), TypeScript checks, all 315 unit tests, ast-grep rules and canaries, Quint model simulation, gitleaks secret scanning, workflow linting, and Terraform validation.
 
 Run container-backed integration tests:
 
@@ -84,6 +96,9 @@ workers: Valkey Lua token bucket ──Idempotency-Key = SHA-256(alert:resident:
 providers ──receipts (late, duplicated, reordered)──▶ API ──▶ receipts queue ──▶ apply_receipt()
 lease reaper: expired sending ──▶ queued retry with same key (keyed) or unknown (unkeyed)
 sharded progress counters updated in the same transaction as each state change ──▶ SSE to UI
+workers: check each provider's live mode (GET /v1/health) against the configured mode; mismatch ──▶ exit, no send
+transient failures: held with backoff, then dead-lettered ──▶ <queue>.dlq ──▶ `node app/redrive/main.ts`
+one OpenTelemetry trace per alert: API ──traceparent──▶ dispatcher ──AMQP headers──▶ worker ──HTTP──▶ provider
 ```
 
 Each delivery tracks two separate monotonic states in PostgreSQL:
@@ -97,7 +112,7 @@ The benchmark driver ([app/bench/main.ts](app/bench/main.ts)) measures time from
 
 In `bench-local` (20,000 synthetic residents, 35,422 eligible deliveries across keyed SMS/push and unkeyed email with light provider chaos): 0 duplicate acceptances, 0 database acceptances missing from a provider ledger, and 7 `unknown` deliveries of 35,422 on local seed 1 (p95 130.7 s against a 42.0 s quota minimum; local runs are stack-bound rather than quota-bound). Full method and numbers are in [docs/benchmark.md](docs/benchmark.md).
 
-An AWS recording run targeting 300,000 residents is planned later; the driver, Terraform setup, and run order are documented in [docs/benchmark.md](docs/benchmark.md).
+All benchmark numbers come from this local run. No cloud benchmark run has been made. The Terraform for an AWS run ([infra/terraform](infra/terraform)) is validated infrastructure code only: `vp run verify` runs `terraform validate` and mocked `terraform test`, and `vp run bench:up --dry-run` prints every command without running it. It has never been applied.
 
 ## Limits and tested environment
 

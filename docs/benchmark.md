@@ -53,7 +53,7 @@ The time to 100% is reported next to `minimum(1)`.
 
 ### Clocks
 
-The POST time comes from the driver's clock, `acceptedAt` from each provider's clock. Locally all processes share one host clock. On AWS the tasks' clocks are synced by the Amazon Time Sync Service. `postRoundTripMs` bounds the POST-side uncertainty (the POST time is taken before the request, which can only make latencies longer); `dbCreatedMinusPostMs` compares the alert's `created_at` (database clock) with the POST time.
+The POST time comes from the driver's clock, `acceptedAt` from each provider's clock. Locally all processes share one host clock. On AWS the tasks' clocks would be synced by the Amazon Time Sync Service. `postRoundTripMs` bounds the POST-side uncertainty (the POST time is taken before the request, which can only make latencies longer); `dbCreatedMinusPostMs` compares the alert's `created_at` (database clock) with the POST time.
 
 ## Local results
 
@@ -78,7 +78,9 @@ Locally the run is not quota-bound: the stack accepts about 240 deliveries per s
 
 Terminal receipts are reported with the number still pending: the fake providers post receipts one at a time, much slower than acceptances, so most are still queued at the provider when the deliveries settle.
 
-## AWS run order
+## AWS run order (not run)
+
+This run has not been made: the project has no AWS account, and every number in this document comes from the local run above. The Terraform in [infra/terraform](../infra/terraform) is validated infrastructure code only: `vp run verify` runs `terraform fmt`, `validate` and mocked `terraform test`, and each step below accepts `--dry-run`. The steps are kept as the documented procedure.
 
 From desk-1 after `aws login`, with `AF_BENCH_OPERATOR_CIDR` set to the operator's address. Every step prints its commands with `--dry-run`; without it, the script runs only when `AF_BENCH_I_AM_KRISTOF=1` is set. Terraform state and data live under `.tools/terraform-bench/` (gitignored).
 
@@ -87,4 +89,4 @@ From desk-1 after `aws login`, with `AF_BENCH_OPERATOR_CIDR` set to the operator
 3. `vp run bench:down`: `terraform destroy`.
 4. `vp run bench:leftovers`: `aws resourcegroupstaggingapi get-resources` for `project=alert-fanout`, plus what the tags do not cover: network interfaces in the module's security groups, the Route 53 zone behind the Cloud Map namespace, the RDS-managed master secret, IAM roles (global), the log group, ACTIVE task definitions and the local Terraform state. Each must be empty.
 
-On AWS the queue depth comes from passive `queue.declare` over AMQPS (ready messages only): the broker's security group admits only port 5671 from the tasks, not the management API on 443.
+On AWS the queue depth would come from passive `queue.declare` over AMQPS (ready messages only): the broker's security group admits only port 5671 from the tasks, not the management API on 443.

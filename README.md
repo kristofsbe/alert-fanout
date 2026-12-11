@@ -2,9 +2,9 @@
 
 An area-based alerting service that notifies synthetic residents registered inside a drawn polygon by SMS, email, and push.
 
-![The operator draws two parcels over the synthetic residents, sends an alert, and watches the counters climb and the unreachable list fill](docs/media/demo.gif)
+![alert-fanout animated walkthrough: synthetic Mechelen area fan-out, outbox-to-provider pipeline with Valkey rate limits, SIGKILL crash and receipt-chaos recovery, and v0.1.0 proof numbers](docs/media/demo.gif)
 
-Full recording: [docs/media/demo.mp4](docs/media/demo.mp4). Run it yourself with `vp run demo` (see [Quick start](#quick-start)).
+[Watch as MP4 (30 fps)](docs/media/demo.mp4) · Run the full local stack yourself with `vp run demo` (see [Quick start](#quick-start)).
 
 **Claim:** at most one provider acceptance per delivery key `(alert, resident, channel)` — even when workers or the outbox dispatcher crash at the worst moment — whenever the provider deduplicates on an idempotency key (`keyed` mode). When a provider does not deduplicate (`unkeyed` mode), an uncertain send is never blindly retried; it stays visible as `unknown` until a delivery receipt resolves it.
 

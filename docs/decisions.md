@@ -130,3 +130,15 @@ Parked:
 - Release: the build job runs with `contents: read` and refuses a tag whose commit is not on `main`; only the publish job gets `contents: write`. A tag ruleset blocks updating or deleting `v*` tags.
 - Proof pack: `scripts/proof-pack.ts` packs one proof run (one `runId`) that covers every scenario in `proof/scenarios/`, at HEAD from a clean worktree, with each scenario's required artifacts and the unit, integration and Quint reports. Output from other runs of the same commit stays out of the zip.
 - `bench-aws.ts` polls each one-off task with `describe-tasks` to a deadline (driver: 5,400 s plus the receipt wait plus 900 s for start-up; migration: 900 s) instead of the CLI waiter, which stops after 10 minutes. Each task ARN is kept in `.tools/terraform-bench/out/<family>-task-arn.txt`.
+- Unreachable list: a delivery whose receipt says `failed` is listed next to `failed` and `unknown` attempts, in the API and the UI.
+- Proof coverage: `alert-send`, `ui-send` and `bench-local` run the whole stack, so any runtime path, manifest, the lockfile or `compose.yaml` selects them (`proof/coverage.test.ts`).
+- ECS: runtime services log in as `af_app` from their own secret; only `migrate` and `bench` get the owner login.
+
+### Parked review findings
+
+Out of scope for the demo release; recorded, not built.
+
+- Bench counts: compare the eligible key set rather than counts, measure latency from the first acceptance per key, count duplicates across all ledgers, tie results to run and host.
+- Quint: check in real Quint traces and replay their states; make the negative canary require an invariant counterexample, not any non-zero exit.
+- `ui-send`: compare the posted area with the union expected from the input corners, with a synthetic resident in the excluded corner.
+- Fake-provider restart: a restarted provider loses its key history (ids derive from seed and reset generation). The at-most-once guarantee holds within one provider lifetime.

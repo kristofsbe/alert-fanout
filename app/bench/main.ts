@@ -25,12 +25,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { availableParallelism, platform } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { Connection } from "rabbitmq-client";
 import { createDb, type Db } from "../../adapters/db/client.ts";
 import { seedResidents } from "../../adapters/db/seed.ts";
 import { DELIVERY_QUEUES, RECEIPTS_QUEUE } from "../../adapters/broker/topology.ts";
 import { AlertProgress, Channel, CreateAlertAccepted } from "../../contracts/alerts.ts";
 import { Ledger } from "../../contracts/fake-provider.ts";
-import { databaseUrl, providerUrl } from "../config.ts";
+import { amqpUrl, databaseUrl, providerUrl } from "../config.ts";
 import {
   duplicateAcceptances,
   parseQuotas,
@@ -49,6 +50,8 @@ export type BenchOptions = {
   dbUrl: string;
   providers: Partial<Record<Channel, string>>;
   rabbitMgmt?: { url: string; username: string; password: string };
+  /** Without a management URL: passive queue.declare over AMQP (ready messages only). */
+  amqpUrl?: string;
   quotas: Record<string, Bucket>;
   residents: number;
   residentSeed: number;
@@ -93,16 +96,42 @@ async function providerConfig(base: string): Promise<ProviderConfig & { pendingR
   };
 }
 
-/** Samples the delivery and receipt queues' depth from the RabbitMQ management API. */
-function sampleQueues(o: BenchOptions["rabbitMgmt"], intervalMs: number) {
+/**
+ * Samples the delivery and receipt queues' depth: from the RabbitMQ management API (messages =
+ * ready + unacked), or, without one, by passive queue.declare over AMQP (ready messages only;
+ * Amazon MQ's management port is not open to the tasks).
+ */
+function sampleQueues(o: BenchOptions["rabbitMgmt"], amqp: string | undefined, intervalMs: number) {
   const names = [...Object.values(DELIVERY_QUEUES), RECEIPTS_QUEUE];
   const maxMessages: Record<string, number> = Object.fromEntries(names.map((n) => [n, 0]));
   const maxReady: Record<string, number> = Object.fromEntries(names.map((n) => [n, 0]));
   let samples = 0;
   let stopped = false;
   let errors = 0;
+  const viaAmqp = async () => {
+    if (!amqp) return;
+    const conn = new Connection({ url: amqp, retryLow: 1000, retryHigh: 5000 });
+    conn.on("error", () => {});
+    try {
+      while (!stopped) {
+        try {
+          for (const name of names) {
+            const ok = await conn.queueDeclare({ queue: name, passive: true });
+            maxMessages[name] = Math.max(maxMessages[name] ?? 0, ok.messageCount);
+            maxReady[name] = Math.max(maxReady[name] ?? 0, ok.messageCount);
+          }
+          samples += 1;
+        } catch {
+          errors += 1;
+        }
+        await pause(intervalMs);
+      }
+    } finally {
+      await conn.close();
+    }
+  };
   const loop = (async () => {
-    if (!o) return;
+    if (!o) return viaAmqp();
     const auth = `Basic ${Buffer.from(`${o.username}:${o.password}`).toString("base64")}`;
     const base = o.url.replace(/\/$/, "");
     while (!stopped) {
@@ -201,7 +230,7 @@ async function run(
   }
 
   // 4. POST /alerts, timed on this process's clock.
-  const sampler = sampleQueues(o.rabbitMgmt, o.queueSampleMs ?? 1000);
+  const sampler = sampleQueues(o.rabbitMgmt, o.amqpUrl, o.queueSampleMs ?? 1000);
   const t0 = Date.now();
   const res = await fetch(`${o.apiUrl}/alerts`, {
     method: "POST",
@@ -461,9 +490,14 @@ async function run(
       doneAfterSeconds: round((doneAt - t0) / 1000),
     },
     queues: {
-      source: o.rabbitMgmt ? "RabbitMQ management API, GET /api/queues/%2F" : "not sampled",
+      source: o.rabbitMgmt
+        ? "RabbitMQ management API, GET /api/queues/%2F (messages = ready + unacked)"
+        : o.amqpUrl
+          ? "passive queue.declare over AMQP (messageCount = ready messages only)"
+          : "not sampled",
       sampleIntervalMs: o.queueSampleMs ?? 1000,
       samples: queues.samples,
+      sampleErrors: queues.errors,
       maxMessages: queues.maxMessages,
       maxReady: queues.maxReady,
     },
@@ -530,11 +564,18 @@ function options(): { bench: BenchOptions; out: string } {
     rabbitMgmt = { url: u.toString(), username, password };
   }
   const envJson = pick(values.environment, "BENCH_ENVIRONMENT");
+  let amqp: string | undefined;
+  try {
+    amqp = rabbitMgmt ? undefined : amqpUrl();
+  } catch {
+    amqp = undefined; // no broker settings: queue depth is not sampled
+  }
   const bench: BenchOptions = {
     apiUrl: apiUrl.replace(/\/$/, ""),
     dbUrl: pick(values["db-url"], "BENCH_DATABASE_URL") ?? databaseUrl(),
     providers: Object.fromEntries(channels.map((ch) => [ch, providerUrl(ch).replace(/\/$/, "")])),
     ...(rabbitMgmt ? { rabbitMgmt } : {}),
+    ...(amqp ? { amqpUrl: amqp } : {}),
     quotas: parseQuotas(quotas),
     residents: num(pick(values.residents, "BENCH_RESIDENTS"), 0),
     residentSeed: num(pick(values["resident-seed"], "BENCH_RESIDENT_SEED"), DEFAULT_RESIDENT_SEED),

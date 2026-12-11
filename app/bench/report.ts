@@ -89,6 +89,7 @@ export type BenchResult = {
     source: string;
     sampleIntervalMs: number;
     samples: number;
+    sampleErrors: number;
     maxMessages: Record<string, number>;
     maxReady: Record<string, number>;
   };

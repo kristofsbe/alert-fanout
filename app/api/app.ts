@@ -14,8 +14,17 @@ import {
 } from "../../contracts/alerts.ts";
 import { Receipt } from "../../contracts/fake-provider.ts";
 
+/** The area parsed as GeoJSON but is not a valid polygon (e.g. it intersects itself). */
+export class InvalidAreaError extends Error {
+  constructor() {
+    super("area is not a valid polygon");
+    this.name = "InvalidAreaError";
+  }
+}
+
 export type AlertsPort = {
-  /** Persists the alert and its fan-out job in one transaction; returns the new alert id. */
+  /** Persists the alert and its fan-out job in one transaction; returns the new alert id.
+   *  Throws InvalidAreaError when the database refuses the geometry. */
   createAlert(input: CreateAlertRequest): Promise<string>;
   /** Summed progress counters; undefined when the alert does not exist. */
   progress(alertId: string): Promise<AlertProgress | undefined>;
@@ -73,7 +82,17 @@ export function createApp(deps: ApiDeps) {
     .get("/health", (c) => c.json({ status: "ok" as const }))
     .post("/alerts", parsed("json", CreateAlertRequest), async (c) => {
       const input = c.req.valid("json");
-      const alertId = await deps.alerts.createAlert(input);
+      let alertId: string;
+      try {
+        alertId = await deps.alerts.createAlert(input);
+      } catch (err) {
+        if (!(err instanceof InvalidAreaError)) throw err;
+        const issue = {
+          path: "area",
+          message: "area must be a valid polygon without self-intersections",
+        };
+        return c.json(problem("invalid request body", [issue]), 400);
+      }
       const body: CreateAlertAccepted = { alertId, status: "accepted" };
       return c.json(body, 202);
     })

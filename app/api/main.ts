@@ -7,7 +7,7 @@ import { createBrokerPublisher } from "../../adapters/broker/publisher.ts";
 import { alertExists, createAlert, listUnreachable, readProgress } from "../../adapters/db/repo.ts";
 import { amqpUrl, databaseUrl, intVar, parseEnv } from "../config.ts";
 import { createLog, errorFields, openBroker, openDb, runMain, untilAborted } from "../runtime.ts";
-import { createApp } from "./app.ts";
+import { InvalidAreaError, createApp } from "./app.ts";
 
 const log = createLog("api");
 
@@ -27,7 +27,17 @@ runMain(log, async (s) => {
 
   const app = createApp({
     alerts: {
-      createAlert: (input) => createAlert(sql, input),
+      async createAlert(input) {
+        try {
+          return await createAlert(sql, input);
+        } catch (err) {
+          // CHECK alerts_area_valid (ST_IsValid): a GeoJSON shape Zod accepts but PostGIS refuses.
+          const pg = err as { code?: unknown; constraint_name?: unknown };
+          if (pg.code === "23514" && pg.constraint_name === "alerts_area_valid")
+            throw new InvalidAreaError();
+          throw err;
+        }
+      },
       async progress(alertId) {
         if (!(await alertExists(sql, alertId))) return undefined;
         return readProgress(sql, alertId);

@@ -1,0 +1,52 @@
+# On a version tag: run every gate and the full proof pack, then publish a GitHub release with
+# the proof-pack zip. Only this workflow can write releases.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
+        with:
+          node-version-file: .node-version
+          cache: false
+      - run: vp run verify
+      - name: Test and model-check reports
+        run: |
+          set -euo pipefail
+          reports="proof/out/$(git rev-parse HEAD)/reports"
+          mkdir -p "$reports"
+          vp test run --project unit --reporter=default --reporter=junit --outputFile.junit="$reports/unit.junit.xml"
+          vp test run --project int --reporter=default --reporter=junit --outputFile.junit="$reports/integration.junit.xml"
+          node spec/check.ts | tee "$reports/quint.txt"
+      - name: Full proof pack
+        env:
+          SEED: ${{ github.run_id }}
+        run: vp run proof --all --seed "$((SEED % 2147483647))"
+      - name: Build proof-pack zip
+        env:
+          TAG: ${{ github.ref_name }}
+        run: vp run proof:pack --label "$TAG"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" dist/proof-pack.zip --repo "$REPO" --title "$TAG" --notes-file dist/proof-pack.md --verify-tag

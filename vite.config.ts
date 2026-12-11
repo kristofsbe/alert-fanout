@@ -69,6 +69,10 @@ export default defineConfig({
         command: "node infra/terraform/check.ts",
         cache: false,
       },
+      "proof:pack": {
+        command: "node scripts/proof-pack.ts",
+        cache: false,
+      },
       tools: {
         command: "node scripts/tools.ts",
         cache: false,

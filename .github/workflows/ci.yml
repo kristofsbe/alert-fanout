@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "17 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -70,7 +68,7 @@ jobs:
           # A deleted scenario fails the run unless the PR carries gate-change (gate-guard enforces the label).
           PROOF_ALLOW_SCENARIO_REMOVAL: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') && '1' || '0' }}
         run: vp run proof --changed "$BASE_SHA" --seed "$((SEED % 2147483647))"
-      - name: Full proof pack (main, nightly)
+      - name: Full proof pack (main, manual run)
         if: github.event_name != 'pull_request'
         env:
           SEED: ${{ github.run_id }}

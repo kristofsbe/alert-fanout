@@ -10,6 +10,7 @@ import {
   configFromEnv,
   extractResult,
   fill,
+  pollUntil,
   renderPlan,
   ROOT,
   type BenchAwsConfig,
@@ -149,6 +150,59 @@ describe("bench services", () => {
   });
 });
 
+describe("pollUntil", () => {
+  const clock = () => {
+    let t = 0;
+    return { now: () => t, sleep: (ms: number) => ((t += ms), Promise.resolve()) };
+  };
+
+  it("returns once the value matches", async () => {
+    const values = ["PROVISIONING", "RUNNING", "RUNNING", "STOPPED"];
+    const c = clock();
+    const n = await pollUntil(() => ({ ok: true, out: values.shift() ?? "" }), {
+      until: "STOPPED",
+      intervalS: 15,
+      deadlineS: 600,
+      ...c,
+    });
+    expect(n).toBe(4);
+  });
+
+  it("fails at the deadline", async () => {
+    const c = clock();
+    await expect(
+      pollUntil(() => ({ ok: true, out: "RUNNING" }), {
+        until: "STOPPED",
+        intervalS: 15,
+        deadlineS: 60,
+        ...c,
+      }),
+    ).rejects.toThrow(/not STOPPED after 60 s \(last: RUNNING\)/);
+    expect(c.now()).toBeLessThanOrEqual(75_000);
+  });
+
+  it("tolerates two failed reads in a row, not three", async () => {
+    const c = clock();
+    const reads = [false, false, true].map((ok) => ({ ok, out: ok ? "STOPPED" : "" }));
+    await expect(
+      pollUntil(() => reads.shift() ?? { ok: false, out: "" }, {
+        until: "STOPPED",
+        intervalS: 1,
+        deadlineS: 60,
+        ...c,
+      }),
+    ).resolves.toBe(3);
+    await expect(
+      pollUntil(() => ({ ok: false, out: "" }), {
+        until: "STOPPED",
+        intervalS: 1,
+        deadlineS: 60,
+        ...c,
+      }),
+    ).rejects.toThrow(/3 failed reads/);
+  });
+});
+
 describe("bench-aws run, down, leftovers", () => {
   it("run: starts the driver as a one-off task, reads its log stream, then checks the exit code", () => {
     const steps = buildPlan("run", config);
@@ -157,7 +211,9 @@ describe("bench-aws run, down, leftovers", () => {
     const logs = cmds.findIndex(
       (c) => c.includes("get-log-events") && c.includes("bench/bench/{bench_task_arn:id}"),
     );
-    const exit = cmds.findIndex((c) => c.includes("describe-tasks"));
+    const exit = cmds.findIndex(
+      (c) => c.includes("describe-tasks") && c.includes("containers[0].exitCode"),
+    );
     expect(start).toBeGreaterThanOrEqual(0);
     expect(logs).toBeGreaterThan(start);
     expect(exit).toBeGreaterThan(logs);
@@ -166,6 +222,33 @@ describe("bench-aws run, down, leftovers", () => {
     );
     expect(cmds[start]).toContain('"name":"BENCH_RESIDENTS","value":"300000"');
     expect(steps.some((s) => s.kind === "extract-result")).toBe(true);
+  });
+
+  it("run: polls the driver task to a deadline past its own 5,400 s timeout", () => {
+    const steps = buildPlan("run", config);
+    const runs = steps.filter((s) => s.kind === "run");
+    // The CLI waiter gives up after 10 minutes; the driver may run 90.
+    expect(runs.some((s) => s.argv.includes("tasks-stopped"))).toBe(false);
+    const wait = runs.find((s) => s.poll !== undefined);
+    expect(wait?.argv.join(" ")).toContain("describe-tasks");
+    expect(wait?.argv.join(" ")).toContain("tasks[0].lastStatus");
+    expect(wait?.poll?.until).toBe("STOPPED");
+    expect(wait?.poll?.deadlineS).toBeGreaterThan(5400 + 30);
+    expect(renderPlan(steps)).toMatch(/# poll every \d+ s until STOPPED, at most \d+ s/);
+  });
+
+  it("run and up: keep each one-off task ARN in a file under .tools/terraform-bench/out", () => {
+    for (const [sub, family] of [
+      ["run", "bench"],
+      ["up", "migrate"],
+    ] as const) {
+      const start = buildPlan(sub, config).find(
+        (s) => s.kind === "run" && s.argv.includes("run-task"),
+      );
+      expect(start?.kind === "run" && start.saveTo).toBe(
+        join(ROOT, ".tools", "terraform-bench", "out", `${family}-task-arn.txt`),
+      );
+    }
   });
 
   it("down: terraform destroy with the same state and variables", () => {

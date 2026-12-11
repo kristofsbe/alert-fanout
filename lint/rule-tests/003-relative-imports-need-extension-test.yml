@@ -1,5 +1,7 @@
 id: relative-imports-need-extension
 valid:
+  - 'export const composeFile = resolve(import.meta.dirname, "../../compose.yaml");'
+  - 'export function f(): string { return "./not-a-module"; }'
   - 'import { a } from "./a.ts";'
   - 'import data from "../fixtures/area.json" with { type: "json" };'
   - 'import { Hono } from "hono";'

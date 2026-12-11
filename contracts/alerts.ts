@@ -55,3 +55,50 @@ export const ProblemBody = z.object({
   issues: z.array(z.object({ path: z.string(), message: z.string() })).optional(),
 });
 export type ProblemBody = z.infer<typeof ProblemBody>;
+
+const Count = z.number().int().nonnegative();
+
+/** Deliveries by current attempt state, and by current outcome (from receipts). */
+export const ProgressCounts = z.strictObject({
+  total: Count,
+  queued: Count,
+  sending: Count,
+  accepted: Count,
+  failed: Count,
+  unknown: Count,
+  outcomeSent: Count,
+  outcomeDelivered: Count,
+  outcomeFailed: Count,
+});
+export type ProgressCounts = z.infer<typeof ProgressCounts>;
+
+/** GET /alerts/:id/progress, and the data of every `progress` event on the SSE stream. */
+export const AlertProgress = z.strictObject({
+  alertId: z.uuid(),
+  fanoutDone: z.boolean(),
+  channels: z.array(z.strictObject({ channel: Channel, ...ProgressCounts.shape })),
+  totals: ProgressCounts,
+});
+export type AlertProgress = z.infer<typeof AlertProgress>;
+
+/** GET /alerts/:id/unreachable: deliveries that ended `failed` or `unknown`, by delivery id. */
+export const UnreachablePage = z.strictObject({
+  items: z.array(
+    z.strictObject({
+      deliveryId: z.number().int().positive(),
+      residentId: z.number().int().positive(),
+      address: z.string(),
+      channel: Channel,
+      attemptState: z.enum(["failed", "unknown"]),
+      attemptNo: z.number().int().positive(),
+      outcomeState: z.enum(["sent", "delivered", "failed"]).nullable(),
+    }),
+  ),
+  /** Pass as `after` for the next page; null on the last page. */
+  nextAfter: z.number().int().positive().nullable(),
+});
+export type UnreachablePage = z.infer<typeof UnreachablePage>;
+
+/** 202 body of POST /receipts/:channel. */
+export const ReceiptQueued = z.strictObject({ status: z.literal("queued") });
+export type ReceiptQueued = z.infer<typeof ReceiptQueued>;

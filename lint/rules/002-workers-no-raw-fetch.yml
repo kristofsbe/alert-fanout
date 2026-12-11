@@ -5,6 +5,7 @@ severity: error
 message: Workers call providers only through adapters/provider (it requires a DeliveryIdempotencyKey). No raw fetch.
 files:
   - "app/workers/**/*.ts"
+  - "app/worker/**/*.ts"
 rule:
   any:
     - pattern: fetch($$$)

@@ -488,6 +488,34 @@ describe("receipts", () => {
     } as unknown as Receipt);
     await expect(bad).rejects.toMatchObject({ code: "23514" });
   });
+
+  // A receipt that arrives while the attempt is still sending proves acceptance; whatever ends the
+  // attempt later must keep the receipt's providerMessageId (migration 0006).
+  test("receipt during sending, then an ambiguous worker result: accepted with the receipt's providerMessageId", async () => {
+    const d = await fresh("keyed");
+    await claim(d);
+    expect(await receipt(d, "sent")).toBe("applied");
+    const r = await rec(d, 1, "queued", { ambiguous: true });
+    expect(r).toMatchObject({ applied: true, state: "accepted", reason: "outcome_exists" });
+    expect((await readDelivery(db.app, d.id))!.providerMessageId).toBe(`pm-${d.id}`);
+  });
+
+  test("receipt during sending, then a reaped lease: accepted with the receipt's providerMessageId", async () => {
+    const d = await fresh("unkeyed");
+    await claim(d, past());
+    expect(await receipt(d, "delivered")).toBe("applied");
+    const reaped = await reapExpiredLeases(db.app, { now: new Date() });
+    expect(reaped.find((x) => x.deliveryId === d.id)).toMatchObject({ state: "accepted" });
+    expect((await readDelivery(db.app, d.id))!.providerMessageId).toBe(`pm-${d.id}`);
+  });
+
+  test("the worker's own providerMessageId wins over the receipt's", async () => {
+    const d = await fresh("keyed");
+    await claim(d);
+    await receipt(d, "sent");
+    await rec(d, 1, "accepted", { providerMessageId: "pm-from-202" });
+    expect((await readDelivery(db.app, d.id))!.providerMessageId).toBe("pm-from-202");
+  });
 });
 
 describe("lease reaper", () => {

@@ -51,10 +51,10 @@ describe("migrations", () => {
       select p.proname as name, p.prosecdef as definer, p.proconfig as config
         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public'
-         and p.proname in ('record_attempt', 'claim_delivery', 'claim_batch_deliveries',
+         and p.proname in ('record_attempt', 'claim_delivery', 'claim_batch_deliveries', 'claim_delivery_for_send',
            'apply_receipt', 'reap_expired_leases', 'fanout_chunk', 'claim_fanout_jobs',
            'claim_batches', 'mark_batch_published')`;
-    expect(rows).toHaveLength(9);
+    expect(rows).toHaveLength(10);
     for (const r of rows) {
       expect(r.definer, r.name).toBe(true);
       expect(r.config, r.name).toContain("search_path=pg_catalog, public, pg_temp");

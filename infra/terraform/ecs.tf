@@ -173,7 +173,7 @@ resource "aws_ecs_task_definition" "role" {
       essential = true
       command   = each.value.command
       environment = [
-        for name, value in merge(local.common_environment, { ROLE = each.key }) : { name = name, value = value }
+        for name, value in merge(local.common_environment, each.value.environment, { ROLE = each.key }) : { name = name, value = value }
       ]
       secrets = local.common_secrets
       portMappings = contains(local.http_roles, each.key) ? [

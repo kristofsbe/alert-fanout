@@ -1,10 +1,17 @@
 // Spike 3 as a standing scenario: Hono 5 + Zod through the real Node 26 entry point.
-// Starts `node app/api/main.ts` (no build, no path aliases) and drives it over HTTP,
-// including a typed `hc` call and malformed requests.
+// Starts `node app/api/main.ts` (no build, no path aliases) against PostgreSQL and RabbitMQ from
+// compose.yaml and drives it over HTTP, including typed `hc` calls and malformed requests.
 import { resolve } from "node:path";
 import { hc } from "hono/client";
 import type { AppType } from "../../app/api/app.ts";
-import { CreateAlertAccepted, type CreateAlertRequest } from "../../contracts/alerts.ts";
+import { createDb } from "../../adapters/db/client.ts";
+import { migrate } from "../../adapters/db/migrate.ts";
+import {
+  AlertProgress,
+  CreateAlertAccepted,
+  type CreateAlertRequest,
+} from "../../contracts/alerts.ts";
+import { composeUp } from "../lib/compose.ts";
 import { killPid, startNode, waitForHttp } from "../lib/process.ts";
 import { defineScenario } from "../lib/scenario.ts";
 
@@ -25,12 +32,35 @@ export default defineScenario({
   name: "api-entry",
   description:
     "API starts from the real Node entry point; typed client call; malformed input gets 400",
-  covers: ["app/api/**", "contracts/**", "package.json", "pnpm-lock.yaml", ".node-version"],
+  covers: [
+    "app/api/**",
+    "app/config.ts",
+    "app/runtime.ts",
+    "contracts/**",
+    "package.json",
+    "pnpm-lock.yaml",
+    ".node-version",
+  ],
   async run(ctx) {
+    const stack = await composeUp(ctx, ["postgres", "rabbitmq"]);
+    const owner = createDb(stack.postgresUrl ?? "", { max: 1 });
+    ctx.onCleanup(() => owner.end());
+    await migrate(owner, { appPassword: "local-only" });
+    const pg = new URL(stack.postgresUrl ?? "");
+    const amqp = new URL(stack.amqpUrl ?? "");
+
     const port = await ctx.freePort();
     const base = `http://127.0.0.1:${port}`;
     const api = startNode(ctx, "api", resolve(import.meta.dirname, "../../app/api/main.ts"), {
       PORT: String(port),
+      PGHOST: pg.hostname,
+      PGPORT: pg.port,
+      PGDATABASE: "alert_fanout",
+      PGUSER: "af_app",
+      PGPASSWORD: "local-only",
+      RABBITMQ_ENDPOINT: `amqp://${amqp.host}`,
+      RABBITMQ_USERNAME: "af",
+      RABBITMQ_PASSWORD: "local-only",
     });
     await ctx.time("startup", () => waitForHttp(`${base}/health`));
     ctx.assert("api starts from node app/api/main.ts", true, {
@@ -63,6 +93,49 @@ export default defineScenario({
       "typed hc POST /alerts returns 202 with a body that parses as CreateAlertAccepted",
       created.status === 202 && createdBody.success,
       createdRaw,
+    );
+
+    if (createdBody.success) {
+      const id = createdBody.data.alertId;
+      const progress = await client.alerts[":id"].progress.$get({ param: { id } });
+      const progressBody = AlertProgress.safeParse(await progress.json());
+      ctx.assert(
+        "typed hc GET /alerts/:id/progress returns the new alert's progress",
+        progress.status === 200 && progressBody.success && progressBody.data.alertId === id,
+        progressBody.success ? progressBody.data : progressBody.error.issues,
+      );
+    }
+    const missing = await client.alerts[":id"].progress.$get({
+      param: { id: "00000000-0000-7000-8000-000000000000" },
+    });
+    const notUuid = await fetch(`${base}/alerts/not-a-uuid/progress`);
+    ctx.assert(
+      "unknown alert id gets 404, a malformed one 400",
+      missing.status === 404 && notUuid.status === 400,
+      { missing: missing.status, notUuid: notUuid.status },
+    );
+    const receiptPost = (path: string, body: unknown) =>
+      fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const receipt = {
+      receiptId: "r-1",
+      providerMessageId: "pm-1",
+      clientReference: "a".repeat(64),
+      channel: "sms",
+      status: "delivered",
+      sequence: 2,
+      occurredAt: new Date().toISOString(),
+    };
+    const badSequence = await receiptPost("/receipts/sms", { ...receipt, sequence: 1 });
+    const wrongChannel = await receiptPost("/receipts/email", receipt);
+    const queued = await receiptPost("/receipts/sms", receipt);
+    ctx.assert(
+      "POST /receipts/:channel: 400 for a contract violation or a channel mismatch, 202 once queued",
+      badSequence.status === 400 && wrongChannel.status === 400 && queued.status === 202,
+      { badSequence: badSequence.status, wrongChannel: wrongChannel.status, queued: queued.status },
     );
 
     const notJson = await fetch(`${base}/alerts`, {

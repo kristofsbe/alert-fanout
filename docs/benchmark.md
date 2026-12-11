@@ -13,20 +13,20 @@ The driver (`node app/bench/main.ts`) runs against any deployed stack, given the
 3. It polls `GET /alerts/:id/progress` until the fan-out is done and no delivery is `queued` or `sending`, then waits (bounded) for the providers' pending receipts.
 4. It counts from two independent sources: the database (read-only transaction) and the providers' ledgers (`GET /v1/ledger`).
 
-| Measure                          | Source                                                                                                                                       |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Residents selected               | database: residents covered by the stored alert area (`ST_Covers`)                                                                           |
+| Measure                          | Source                                                                                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Residents selected               | database: residents covered by the stored alert area (`ST_Covers`)                                                                            |
 | Eligible delivery keys           | database: selected residents × their preferred channels among the alert's, counted without the `deliveries` table; compared with `deliveries` |
-| Attempts, retries                | ledgers: attempts on this alert's keys; retries = attempts − distinct keys attempted                                                         |
-| Distinct acceptances, duplicates | ledgers: acceptances per key; duplicates = Σ (count − 1), split keyed / unkeyed                                                              |
-| DB acceptances in the ledger     | both: every `accepted` row has a ledger acceptance with the same key, channel and providerMessageId                                          |
-| Terminal receipts                | database: `delivered` + `failed` outcomes; ledgers: acceptances with a terminal status                                                       |
-| Unknown                          | database: `unknown` attempt state, over all deliveries of the alert                                                                          |
+| Attempts, retries                | ledgers: attempts on this alert's keys; retries = attempts − distinct keys attempted                                                          |
+| Distinct acceptances, duplicates | ledgers: acceptances per key; duplicates = Σ (count − 1), split keyed / unkeyed                                                               |
+| DB acceptances in the ledger     | both: every `accepted` row has a ledger acceptance with the same key, channel and providerMessageId                                           |
+| Terminal receipts                | database: `delivered` + `failed` outcomes; ledgers: acceptances with a terminal status                                                        |
+| Unknown                          | database: `unknown` attempt state, over all deliveries of the alert                                                                           |
 | Quotas                           | input: the workers' shared Valkey bucket per channel (rate, burst); provider quota read from each fake provider (`POST /v1/_control {}`)      |
-| Injected latency                 | read from each fake provider                                                                                                                 |
-| Time to acceptance               | ledger `acceptedAt` − POST time, per accepted key                                                                                            |
-| Queue depth                      | RabbitMQ management API (messages = ready + unacked), sampled every second; without it, passive `queue.declare` over AMQP (ready only)       |
-| Spatial query plan               | `EXPLAIN (ANALYZE, BUFFERS)` of the first fan-out chunk's selection, after the run (warm cache)                                              |
+| Injected latency                 | read from each fake provider                                                                                                                  |
+| Time to acceptance               | ledger `acceptedAt` − POST time, per accepted key                                                                                             |
+| Queue depth                      | RabbitMQ management API (messages = ready + unacked), sampled every second; without it, passive `queue.declare` over AMQP (ready only)        |
+| Spatial query plan               | `EXPLAIN (ANALYZE, BUFFERS)` of the first fan-out chunk's selection, after the run (warm cache)                                               |
 
 Output: `bench-result.json` (every number, the configuration, the plan text and the formulas) and `bench-result.md` (a short table). On ECS the driver also logs the whole result as one JSON line, because the task's file system is gone after it exits.
 
@@ -59,22 +59,22 @@ The POST time comes from the driver's clock, `acceptedAt` from each provider's c
 
 `vp run proof bench-local --seed 1` on desk-1 (12 threads): Docker Compose (PostGIS, RabbitMQ, Valkey), every role as a `node` process, one worker per channel with 32 sends in flight, fan-out chunks of 1000 residents, batches of 250. Fake providers: 20–80 ms latency, 0.5% 503 before acceptance, 0.1% 500 after acceptance, provider quota 20% above the workers' bucket.
 
-| Measure                                        | Value                                                     |
-| ---------------------------------------------- | --------------------------------------------------------- |
-| Residents selected                             | 20,000 of 20,000                                          |
-| Eligible delivery keys                         | 35,422 (sms 15,595 keyed, email 11,007 unkeyed, push 8,820 keyed) |
-| Worker quotas (rate/s, burst)                  | sms 350/35, email 250/25, push 200/20                     |
-| Provider attempts / retries                    | 35,607 / 185                                              |
-| Distinct acceptances / duplicates              | 35,422 / 0                                                |
-| DB accepted not in a ledger                    | 0                                                         |
-| Unknown                                        | 6 / 35,422 (email, unkeyed: accepted, then 500, no receipt yet) |
-| Theoretical minimum, 95% / 100%                | 42.0 s / 44.5 s                                           |
-| p50 / p95 / p99 / 100%                         | 64.8 s / 133.9 s / 144.0 s / 146.5 s                      |
-| Overhead p95 − minimum(0.95)                   | 92.0 s (3.19×)                                            |
-| Max queue depth (batches)                      | sms 70, email 42, push 16                                 |
-| Spatial selection, first chunk of 1000         | index scan on `residents_pkey` with an `ST_Covers` filter, 0.4 ms |
+| Measure                                | Value                                                             |
+| -------------------------------------- | ----------------------------------------------------------------- |
+| Residents selected                     | 20,000 of 20,000                                                  |
+| Eligible delivery keys                 | 35,422 (sms 15,595 keyed, email 11,007 unkeyed, push 8,820 keyed) |
+| Worker quotas (rate/s, burst)          | sms 350/35, email 250/25, push 200/20                             |
+| Provider attempts / retries            | 35,592 / 170                                                      |
+| Distinct acceptances / duplicates      | 35,422 / 0                                                        |
+| DB accepted not in a ledger            | 0                                                                 |
+| Unknown                                | 7 / 35,422 (email, unkeyed: accepted, then 500, no receipt yet)   |
+| Theoretical minimum, 95% / 100%        | 42.0 s / 44.5 s                                                   |
+| p50 / p95 / p99 / 100%                 | 61.8 s / 130.7 s / 140.8 s / 143.3 s                              |
+| Overhead p95 − minimum(0.95)           | 88.8 s (3.12×)                                                    |
+| Max queue depth (batches)              | sms 72, email 42, push 13                                         |
+| Spatial selection, first chunk of 1000 | index scan on `residents_pkey` with an `ST_Covers` filter, 0.4 ms |
 
-Locally the run is not quota-bound: the stack accepts about 240 deliveries per second against 800 allowed. The fan-out also slows down from about 60 ms to several seconds per chunk once the workers are sending. The area covers every resident, so the planner walks the primary key in id order (the chunk cursor) rather than using the spatial index.
+Locally the run is not quota-bound: the stack accepts about 240 deliveries per second against 800 allowed. With two workers per channel, 48 sends in flight each and four times the quotas (minimum 11.0 s), the time to 100% was 159.7 s: more concurrency did not raise the rate. At that rate 300,000 residents (about 530,000 deliveries) would take over half an hour, so no local 300k run was made. The fan-out also slows down from about 60 ms to several seconds per chunk once the workers are sending. The area covers every resident, so the planner walks the primary key in id order (the chunk cursor) rather than using the spatial index.
 
 Terminal receipts are reported with the number still pending: the fake providers post receipts one at a time, much slower than acceptances, so most are still queued at the provider when the deliveries settle.
 

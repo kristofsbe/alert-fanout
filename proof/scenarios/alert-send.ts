@@ -54,9 +54,10 @@ const AREA: CreateAlertRequest["area"] = {
 const BORDER_POINT = { lon: 4.46, lat: 51.0 };
 
 const CHAOS: Partial<ChaosConfig> = {
-  // Provider quota with a smaller burst than the workers' bucket: the first burst gets some 429s.
-  ratePerSecond: 400,
-  burst: 10,
+  // Provider quota below the workers' bucket (300/s, burst 30) with a small burst: the first
+  // concurrent sends of each worker, and later bursts, get 429.
+  ratePerSecond: 250,
+  burst: 4,
   latencyMs: { min: 0, max: 15 },
   failBeforeAccept: 0.03,
   failAfterAccept: 0.02,

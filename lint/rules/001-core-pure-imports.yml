@@ -1,28 +1,36 @@
 # Cause: domain code that imports a driver, framework or I/O module can no longer be tested without I/O.
-# Allowlist: relative imports that stay out of adapters/, app/, proof/ and contracts/, plus node:crypto
-# and the test libraries.
+# Allowlist: relative imports that stay out of adapters/, app/, proof/, contracts/ and node_modules/,
+# plus node:crypto and the test libraries.
 id: core-pure-imports
 language: TypeScript
 severity: error
 message: core/ is pure. Import only other core/ files and node:crypto; move I/O to adapters/ and pass values in.
 files:
   - "core/**/*.ts"
+utils:
+  # import(…), require(…), module.require(…), process.getBuiltinModule(…)
+  module-call:
+    kind: call_expression
+    has:
+      { field: function, any: [{ kind: import }, { regex: '(^|\.)(require|getBuiltinModule)$' }] }
 rule:
-  kind: string
-  all:
-    - any:
-        - inside: { kind: import_statement, stopBy: end }
-        # Only the module of `export … from "x"`, not every string in an exported declaration.
-        - inside: { kind: export_statement, field: source }
-        - inside:
-            kind: call_expression
-            has: { field: function, any: [{ kind: import }, { regex: "^require$" }] }
-            stopBy: end
-    - not:
-        any:
-          - regex: '^[''"]node:crypto[''"]$'
-          # Test-only libraries for core/**/*.test.ts and core/testing/; neither does I/O.
-          - regex: '^[''"](fast-check|vite-plus/test)[''"]$'
-          - all:
-              - regex: "^['\"]\\.\\.?/"
-              - not: { regex: '(^[''"]|/)(adapters|app|proof|contracts)/' }
+  any:
+    - kind: string
+      all:
+        - any:
+            # Only the module specifier, not import attributes or other strings in the statement.
+            - inside: { kind: import_statement, field: source }
+            - inside: { kind: import_require_clause, field: source }
+            - inside: { kind: export_statement, field: source }
+            - inside: { matches: module-call, stopBy: end }
+        - not:
+            any:
+              - regex: '^[''"]node:crypto[''"]$'
+              # Test-only libraries for core/**/*.test.ts and core/testing/; neither does I/O.
+              - regex: '^[''"](fast-check|vite-plus/test)[''"]$'
+              - all:
+                  - regex: "^['\"]\\.\\.?/"
+                  - not: { regex: '(^[''"]|/)(adapters|app|proof|contracts|node_modules)/' }
+    # A computed specifier (a template literal) cannot be checked, and core/ never needs one.
+    - kind: template_string
+      inside: { matches: module-call, stopBy: end }

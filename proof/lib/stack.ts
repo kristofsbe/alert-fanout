@@ -1,7 +1,7 @@
 // Shared setup and readouts for scenarios that run the real entry points on the local stack:
 // compose services + migrated database, fake providers, role processes, the delivery rows, the
 // providers' ledgers and the oracle checks from docs/fake-provider-contract.md.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createDb, type Db } from "../../adapters/db/client.ts";
 import { migrate } from "../../adapters/db/migrate.ts";
@@ -44,10 +44,13 @@ export const CALM: ChaosConfig = {
   receiptDelayMs: { min: 0, max: 20 },
 };
 
+/** The process's log so far ("" until the file exists). */
+const readLog = (p: Started) => (existsSync(p.logPath) ? readFileSync(p.logPath, "utf8") : "");
+
 export async function waitForLog(p: Started, pattern: RegExp, timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (pattern.test(readFileSync(p.logPath, "utf8"))) return;
+    if (pattern.test(readLog(p))) return;
     if (p.child.exitCode !== null) throw new Error(`${p.logPath}: exited ${p.child.exitCode}`);
     await pause(100);
   }
@@ -57,7 +60,7 @@ export async function waitForLog(p: Started, pattern: RegExp, timeoutMs = 30_000
 /** Parsed JSON log lines of a role process. */
 export function logLines(p: Started): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  for (const line of readFileSync(p.logPath, "utf8").split("\n")) {
+  for (const line of readLog(p).split("\n")) {
     if (!line.startsWith("{")) continue;
     try {
       out.push(JSON.parse(line) as Record<string, unknown>);
@@ -240,10 +243,11 @@ export function recount(rows: DeliveryRow[]): ProgressCounts {
   return c;
 }
 
+/** Counts per key, keys sorted (so two results compare with sameJson). */
 export const countBy = <T>(items: readonly T[], f: (t: T) => string): Record<string, number> => {
   const out: Record<string, number> = {};
   for (const i of items) out[f(i)] = (out[f(i)] ?? 0) + 1;
-  return out;
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
 };
 
 export const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -399,7 +403,7 @@ export function assertOracle(
       (r) => (acc.get(r.delivery_key)?.[0]?.terminalStatus ?? null) !== r.outcome_state,
     );
     ctx.assert(
-      `${label}: after the receipt flush, every outcome equals the ledger's terminalStatus`,
+      `${label}: every outcome equals the ledger's terminalStatus`,
       wrong.length === 0,
       { mismatched: wrong.slice(0, 5) },
     );

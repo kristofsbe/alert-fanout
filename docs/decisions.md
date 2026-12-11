@@ -137,6 +137,8 @@ Parked:
 
 - Dead letters: RabbitMQ 4.3 quorum queues do not count `basic.nack(requeue=true)` in `x-delivery-count`; `basic.reject(requeue=true)` and a dead connection do (checked in `broker.int.test.ts`). The consumer classifies handler errors (`core/failure.ts`). A transient error (connection, timeout, Postgres class 08, 57P01-57P03, 53300, 40001, 40P01, Valkey socket) holds the message un-acked and retries the handler in-process with capped exponential backoff (250 ms to 15 s). After a hold budget (5 min, under the 30 min consumer timeout) or on close it goes back with `basic.nack`, so an outage spends no deliveries. Other errors keep the delivery limit and the DLQ. An unknown error counts as permanent, so a poison message is still dead-lettered; one that only ever fails with a transient-looking error is retried at the backoff cap indefinitely (accepted). Redrive: `node app/redrive/main.ts <queue|all>` republishes with a confirm, then acks on the DLQ; duplicates are harmless because handlers are idempotent per delivery.
 
+- Local showcase: `vp run demo` starts the whole system on one machine with synthetic residents and runs until Ctrl-C (`app/demo/`). The API gains `GET /residents?bbox` (at most 5,000 residents, lowest ids first, `truncated` when more lie inside) and `GET /alerts/:id` (the stored area) for a second map of resident dots next to the parcel editor, built with the editor's exported `useMapLibre`. The basemap is OpenFreeMap's keyless positron style in the demo; tests, proofs and CI use the editor's offline blank style. `vp run demo:record` writes `docs/media/demo.gif` and `demo.mp4`.
+
 ### Parked review findings
 
 Out of scope for the demo release; recorded, not built.

@@ -114,11 +114,11 @@ export function createBatchHandler(d: WorkerDeps): (msg: BatchMessage) => Promis
     }
     const results = await Promise.allSettled(ids.map((id) => d.limit(() => deliver(d, id))));
     const byState: Record<string, number> = {};
-    let errors = 0;
+    const reasons: unknown[] = [];
     let attempts = 0;
     for (const r of results) {
       if (r.status === "rejected") {
-        errors += 1;
+        reasons.push(r.reason);
         d.log("delivery error", { batchId: msg.batchId, error: String(r.reason) });
         continue;
       }
@@ -126,14 +126,18 @@ export function createBatchHandler(d: WorkerDeps): (msg: BatchMessage) => Promis
       const k = r.value.mine ? r.value.state : `lost:${r.value.state}`;
       byState[k] = (byState[k] ?? 0) + 1;
     }
+    const errors = reasons.length;
     d.log("batch done", { batchId: msg.batchId, queued: ids.length, attempts, byState, errors });
     const leftQueued = results.some(
       (r) => r.status === "fulfilled" && r.value.mine && r.value.state === "queued",
     );
     if (errors > 0 || leftQueued) {
-      // Not every delivery is settled: the broker redelivers the batch; queued ones are claimed
-      // again, sending ones wait for their lease to expire.
-      throw new Error(`batch ${msg.batchId} not settled (errors ${errors}, queued ${leftQueued})`);
+      // Not every delivery is settled: the batch runs again (held and retried in-process if
+      // every error is transient, else redelivered); queued ones are claimed again, sending ones
+      // wait for their lease to expire. The delivery errors go along so the consumer can tell a
+      // database outage from a bug.
+      const message = `batch ${msg.batchId} not settled (errors ${errors}, queued ${leftQueued})`;
+      throw leftQueued ? new Error(message) : new AggregateError(reasons, message);
     }
   };
 }

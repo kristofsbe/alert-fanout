@@ -125,6 +125,14 @@ Parked:
 - The area sent to the API is the exact union of the drawn parcels (shared edges dropped), because the database refuses an invalid MultiPolygon.
 - Not added: `@vitejs/plugin-react` (hot reload in development only); `vp run ui:dev` is a build plus preview.
 
+## D13 · Tracing: OpenTelemetry API and a minimal SDK, file export only (2026-12-11)
+
+- One alert produces one W3C trace across the API, fan-out, dispatcher, channel workers and fake providers. The traceparent is stored on the alert (`alerts.trace_parent`, migration 0007), carried in AMQP message headers and sent as an HTTP header to the provider.
+- Dependencies: `@opentelemetry/api` 1.10.0, `@opentelemetry/core` 3.1.2 (W3C trace-context propagator), `@opentelemetry/sdk-trace` 3.1.2 (tracer provider, simple span processor). `@opentelemetry/sdk-trace-base` is deprecated on npm and its latest 2.x does not support api 1.10, so it is not used.
+- No OTLP exporter, collector or context manager: `app/telemetry.ts` appends finished spans as JSON lines to `OTEL_SPANS_FILE`, and parents are passed explicitly. With the variable unset no SDK starts and nothing changes (the benchmark runs without it). `core/` and the adapters stay free of OpenTelemetry; adapters take plain headers.
+- The `alert-send` proof checks that every span of the alert shares one trace id, covers every service, and has its parent in the trace; it writes `trace.json` to the proof pack.
+- Not traced: receipts and the reaper. A batch redriven from a DLQ loses its headers and starts outside the trace.
+
 ## Review round · end of lane (Sol, 2026-12-11)
 
 - Release: the build job runs with `contents: read` and refuses a tag whose commit is not on `main`; only the publish job gets `contents: write`. A tag ruleset blocks updating or deleting `v*` tags.

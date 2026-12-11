@@ -36,6 +36,9 @@ async function tcpProxy(target: { host: string; port: number }) {
           s.on("close", () => sockets.delete(s));
           s.on("error", () => {});
         }
+        // Either side failing closes the other, as a dropped network path would.
+        upstream.on("close", () => client.destroy());
+        client.on("close", () => upstream.destroy());
         client.pipe(upstream).pipe(client);
       });
       server.listen(port, "127.0.0.1", () => {
@@ -79,7 +82,12 @@ beforeAll(async () => {
   proxy = await tcpProxy({ host: app.hostname, port: Number(app.port) });
   app.hostname = "127.0.0.1";
   app.port = String(proxy.port);
-  viaProxy = createDb(app.toString(), { max: 4, extra: { connect_timeout: 2 } });
+  // A short fixed reconnect backoff: postgres.js otherwise waits up to 20 s between attempts
+  // after a run of failures, and the test is about the consumers, not the pool's schedule.
+  viaProxy = createDb(app.toString(), {
+    max: 4,
+    extra: { connect_timeout: 2, backoff: () => 0.1 },
+  });
 });
 
 afterAll(async () => {
@@ -91,10 +99,16 @@ afterAll(async () => {
   await pg?.stop();
 });
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 30_000) {
+async function waitFor(
+  check: () => boolean | Promise<boolean>,
+  explain: () => Promise<unknown>,
+  timeoutMs = 60_000,
+) {
   const until = Date.now() + timeoutMs;
   while (!(await check())) {
-    if (Date.now() > until) throw new Error("condition not met in time");
+    if (Date.now() > until) {
+      throw new Error(`condition not met in time: ${JSON.stringify(await explain())}`);
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
 }
@@ -161,7 +175,12 @@ test("a database outage longer than the redelivery burst dead-letters nothing an
 
   await proxy.down();
   const verdicts: (string | null)[] = [];
-  const onError = (_e: unknown, verdict: string | null) => verdicts.push(verdict);
+  const errors: string[] = [];
+  const onError = (e: unknown, verdict: string | null) => {
+    verdicts.push(verdict);
+    const { code, name, message } = e as { code?: unknown; name?: unknown; message?: unknown };
+    errors.push(`${String(verdict)} ${String(name)} ${String(code)} ${String(message)}`);
+  };
   const batches = consumeBatches(conn, "sms", {
     prefetch: 1,
     deliveryLimit: LIMIT,
@@ -206,9 +225,26 @@ test("a database outage longer than the redelivery burst dead-letters nothing an
   expect(await states(alertId)).toEqual({ queued: 6 });
 
   await proxy.up();
-  await waitFor(async () => (await states(alertId))["accepted"] === 6 && results.length === 1);
+  const upAt = errors.length;
+  const explain = async () => ({
+    states: await states(alertId),
+    sent: sent.length,
+    results,
+    depths: {
+      sms: await depth(DELIVERY_QUEUES.sms),
+      smsDlq: await depth(dlqOf(DELIVERY_QUEUES.sms)),
+      receipts: await depth("receipts"),
+      receiptsDlq: await depth(dlqOf("receipts")),
+    },
+    errorsAfterUp: errors.slice(upAt).slice(-10),
+  });
+  await waitFor(
+    async () => (await states(alertId))["accepted"] === 6 && results.length === 1,
+    explain,
+  );
   await waitFor(
     async () => (await depth(DELIVERY_QUEUES.sms)) === 0 && (await depth("receipts")) === 0,
+    explain,
   );
   await Promise.all([batches.close(), receipts.close()]);
 

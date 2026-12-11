@@ -70,6 +70,23 @@ export type ModelConfig = {
   readonly bug?: "resend_after_ambiguous" | "forget_uncertain";
 };
 
+/** States and events a run reached; a test checks the generators reach each of them. */
+export type Coverage =
+  | "crash_after_send"
+  | "crash_after_accept"
+  | "reaped_live_worker"
+  | "stale_write_rejected"
+  | "late_2xx_on_unknown"
+  | "receipt_while_in_flight"
+  | "unknown_resolved_by_receipt"
+  | "accepted_by_outcome"
+  | "key_conflict"
+  | "failed_rejected"
+  | "failed_attempts_exhausted"
+  | "moved_to_unknown"
+  | "stale_receipt"
+  | "duplicate_receipt";
+
 type Delivery = {
   readonly key: DeliveryIdempotencyKey;
   attempt: AttemptState;
@@ -108,10 +125,12 @@ type World = {
   readonly pending: ModelReceipt[];
   readonly emitted: ModelReceipt[];
   readonly violations: string[];
+  readonly coverage: Set<Coverage>;
 };
 
 export type ModelRun = {
   readonly violations: readonly string[];
+  readonly coverage: ReadonlySet<Coverage>;
   readonly acceptances: readonly Acceptance[];
   readonly deliveries: readonly Pick<Delivery, "key" | "attempt" | "outcome">[];
 };
@@ -127,6 +146,7 @@ export function runModel(config: ModelConfig, actions: readonly Action[]): Model
   checkQuiescent(world);
   return {
     violations: world.violations,
+    coverage: world.coverage,
     acceptances: world.acceptances,
     deliveries: world.deliveries,
   };
@@ -153,6 +173,7 @@ function createWorld(config: ModelConfig): World {
     pending: [],
     emitted: [],
     violations: [],
+    coverage: new Set(),
   };
 }
 
@@ -164,7 +185,10 @@ function step(world: World, action: Action): void {
       const i = action.w % world.workers.length;
       const worker = world.workers[i];
       if (worker === undefined || worker.phase === "idle") return;
-      if (worker.phase === "responded") delivery(world, worker.msg.delivery).uncertainSend = true;
+      if (worker.phase === "responded") {
+        delivery(world, worker.msg.delivery).uncertainSend = true;
+        world.coverage.add(worker.cls === "accepted" ? "crash_after_accept" : "crash_after_send");
+      }
       world.queue.push(worker.msg);
       world.workers[i] = { phase: "idle" };
       return;
@@ -220,6 +244,7 @@ function stepWorker(world: World, action: Extract<Action, { t: "worker" }>): voi
       if (d.uncertainSend && world.config.mode === "unkeyed") d.resendsAfterUncertain += 1;
       const cls = classifyProviderResult(send(world, d.key, action.behaviour, action.terminal));
       if (cls === "ambiguous" || cls === "key_conflict") d.uncertainSend = true;
+      if (cls === "key_conflict") world.coverage.add("key_conflict");
       set({ ...worker, phase: "responded", cls });
       return;
     }
@@ -300,7 +325,15 @@ function accept(world: World, key: string, terminal: Terminal): void {
 function reap(world: World): void {
   for (const [i, d] of world.deliveries.entries()) {
     if (d.attempt.status !== "sending" || world.nowMs < d.attempt.leaseUntilMs) continue;
-    const next = write(world, d, { type: "lease_expired", attemptNo: d.attempt.attemptNo });
+    const n = d.attempt.attemptNo;
+    const live = world.workers.some(
+      (w) =>
+        (w.phase === "claimed" || w.phase === "responded") &&
+        w.msg.delivery === i &&
+        w.attemptNo === n,
+    );
+    if (live) world.coverage.add("reaped_live_worker");
+    const next = write(world, d, { type: "lease_expired", attemptNo: n });
     // Keyed mode: a new outbox batch for the requeued delivery.
     if (next?.status === "queued") world.queue.push({ delivery: i });
   }
@@ -310,7 +343,12 @@ function deliverReceipt(world: World, receipt: ModelReceipt): void {
   const index = world.byKey.get(receipt.clientReference);
   if (index === undefined) return;
   const d = delivery(world, index);
-  const next = applyReceipt(d.outcome, receipt).state;
+  if (d.attempt.status === "queued" || d.attempt.status === "sending") {
+    world.coverage.add("receipt_while_in_flight");
+  }
+  const { result, state: next } = applyReceipt(d.outcome, receipt);
+  if (result === "stale") world.coverage.add("stale_receipt");
+  if (result === "duplicate") world.coverage.add("duplicate_receipt");
   if (outcomeRank(next.status) < outcomeRank(d.outcome.status)) {
     world.violations.push(`outcome moved back: ${d.outcome.status} -> ${next.status}`);
   }
@@ -334,7 +372,11 @@ function write(world: World, d: Delivery, event: AttemptEvent): AttemptState | n
       ? { ...d.attempt, uncertain: false }
       : d.attempt;
   const r = nextAttempt(from, event, ctx);
-  if (!r.ok) return null;
+  if (!r.ok) {
+    if (r.error.kind === "stale_attempt") world.coverage.add("stale_write_rejected");
+    return null;
+  }
+  noteWrite(world, d.attempt, event, r.value);
   if (compareAttempt(r.value, d.attempt) <= 0) {
     world.violations.push(
       `attempt moved back: ${JSON.stringify(d.attempt)} -> ${JSON.stringify(r.value)}`,
@@ -346,6 +388,15 @@ function write(world: World, d: Delivery, event: AttemptEvent): AttemptState | n
   }
   d.attempt = r.value;
   return r.value;
+}
+
+function noteWrite(world: World, from: AttemptState, event: AttemptEvent, to: AttemptState): void {
+  const by2xx = event.type === "provider_result" && event.result === "accepted";
+  if (by2xx && from.status === "unknown") world.coverage.add("late_2xx_on_unknown");
+  if (event.type === "receipt_correlated") world.coverage.add("unknown_resolved_by_receipt");
+  else if (to.status === "accepted" && !by2xx) world.coverage.add("accepted_by_outcome");
+  if (to.status === "failed") world.coverage.add(`failed_${to.reason}`);
+  if (to.status === "unknown") world.coverage.add("moved_to_unknown");
 }
 
 /** Without crashes: workers finish, leases are reaped, queued work is sent, receipts arrive. */

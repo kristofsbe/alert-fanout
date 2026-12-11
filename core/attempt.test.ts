@@ -253,6 +253,25 @@ describe("nextAttempt: properties", () => {
     );
   });
 
+  it("allows only the (state, event) pairs of the design table", () => {
+    const table = new Set([
+      "queued claim",
+      "sending provider_result",
+      "sending lease_expired",
+      "unknown provider_result accepted",
+      "unknown receipt_correlated",
+    ]);
+    fc.assert(
+      fc.property(arbStep, ({ ctx, state, event }) => {
+        const r = nextAttempt(state, event, ctx);
+        const pair = `${state.status} ${event.type}`;
+        const late2xx = event.type === "provider_result" ? `${pair} ${event.result}` : pair;
+        return !r.ok || table.has(pair) || table.has(late2xx);
+      }),
+      fcParams(10_000),
+    );
+  });
+
   it("keeps the attempt number within maxAttempts (the poison bound)", () => {
     fc.assert(
       fc.property(arbStep, ({ ctx, state, event }) => {

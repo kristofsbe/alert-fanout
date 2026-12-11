@@ -37,6 +37,29 @@ describe("takeTokens", () => {
     });
   });
 
+  it("rounds the rate to whole milli-tokens per second, never below one", () => {
+    const rate = (ratePerSecond: number) => refillPerMs({ ratePerSecond, burst: 1 });
+    // 1.005 * 1000 is 1004.999… in doubles: rounding, not truncation, gives 1005.
+    expect([1.005, 0.0015, 0.0005, 0.0004, 0, -1].map(rate)).toEqual([1005, 2, 1, 1, 1, 1]);
+  });
+
+  it("caps stored tokens at the burst, e.g. after the burst was lowered", () => {
+    const config = { ratePerSecond: 1, burst: 2 };
+    const overfull = { microTokens: 10 * MICRO, updatedAtMs: 0 };
+    expect(takeTokens(overfull, config, 0, 0).state.microTokens).toBe(2 * MICRO);
+    expect(takeTokens(overfull, config, 0, 3)).toMatchObject({ granted: false });
+  });
+
+  it("stays exact at the largest burst and elapsed time", () => {
+    const config = { ratePerSecond: 1_000_000, burst: 9_000_000_000 };
+    const empty = { microTokens: 0, updatedAtMs: 0 };
+    const full = takeTokens(empty, config, Number.MAX_SAFE_INTEGER, 0).state;
+    expect(full.microTokens).toBe(config.burst * MICRO);
+    const wait = takeTokens(empty, config, 0, config.burst);
+    expect(wait.waitMs).toBe((config.burst * MICRO) / refillPerMs(config));
+    expect(Number.isSafeInteger(wait.waitMs)).toBe(true);
+  });
+
   it("does not add tokens when the clock steps back", () => {
     const config = { ratePerSecond: 1, burst: 1 };
     const empty = { microTokens: 0, updatedAtMs: 5_000 };

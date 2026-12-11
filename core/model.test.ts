@@ -1,6 +1,12 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import { runModel, type Action, type ModelConfig, type ProviderBehaviour } from "./model.ts";
+import {
+  runModel,
+  type Action,
+  type Coverage,
+  type ModelConfig,
+  type ProviderBehaviour,
+} from "./model.ts";
 import { fcParams } from "./testing/fc.ts";
 
 // Each run is a random interleaving of worker steps, crashes, clock ticks, reaper passes and
@@ -97,6 +103,56 @@ describe("protocol model", () => {
         violations.some((v) => expected.test(v)),
         JSON.stringify(violations),
       ).toBe(true);
+    });
+  }
+
+  // The invariants above only mean something if the generators reach the hard interleavings.
+  // A fixed seed keeps this deterministic; each listed state must show up in at least 5 of 2,000
+  // runs (keyed late_2xx_on_unknown, a reaped last attempt whose worker then records a 2xx, is the
+  // rarest at about 0.35%, so about 35 of the 10,000 property runs).
+  const reached: Record<ModelConfig["mode"], readonly Coverage[]> = {
+    keyed: [
+      "crash_after_send",
+      "crash_after_accept",
+      "reaped_live_worker",
+      "stale_write_rejected",
+      "late_2xx_on_unknown",
+      "receipt_while_in_flight",
+      "unknown_resolved_by_receipt",
+      "accepted_by_outcome",
+      "key_conflict",
+      "failed_rejected",
+      "failed_attempts_exhausted",
+      "moved_to_unknown",
+      "stale_receipt",
+      "duplicate_receipt",
+    ],
+    // Unkeyed: no 409 (the provider accepts a known key again) and no stale write (no requeue
+    // after an uncertain send, so no older attempt is still out).
+    unkeyed: [
+      "crash_after_send",
+      "crash_after_accept",
+      "reaped_live_worker",
+      "late_2xx_on_unknown",
+      "receipt_while_in_flight",
+      "unknown_resolved_by_receipt",
+      "accepted_by_outcome",
+      "failed_rejected",
+      "failed_attempts_exhausted",
+      "moved_to_unknown",
+      "stale_receipt",
+      "duplicate_receipt",
+    ],
+  };
+  for (const mode of ["keyed", "unkeyed"] as const) {
+    it(`${mode}: the generators reach crashes after accept, reaped live workers and early receipts`, () => {
+      const runs = fc.sample(arbRun(mode), { numRuns: 2_000, seed: 42 });
+      const counts = new Map<Coverage, number>();
+      for (const { config, actions } of runs) {
+        for (const c of runModel(config, actions).coverage) counts.set(c, (counts.get(c) ?? 0) + 1);
+      }
+      const rare = reached[mode].filter((c) => (counts.get(c) ?? 0) < 5);
+      expect(rare, JSON.stringify(Object.fromEntries(counts))).toEqual([]);
     });
   }
 

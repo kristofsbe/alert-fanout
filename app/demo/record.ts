@@ -76,8 +76,10 @@ try {
   await page.goto(`${showcase.uiBase}/`);
   const editor = page.getByRole("region", { name: "Parcel editor for the affected area" });
   await editor.getByRole("region", { name: /Parcel map/ }).waitFor();
-  await page.locator("section.resident-map:not([data-residents=''])").waitFor();
-  await pause(800);
+  const residentMap = page.locator("section.resident-map:not([data-residents=''])");
+  await residentMap.waitFor();
+  // Open on the synthetic residents, then go to the drawing tools.
+  await scrollTo(residentMap, 2_500);
   await scrollTo(editor.getByRole("radio", { name: "Draw a parcel" }));
 
   for (const corners of PARCELS) {
@@ -93,7 +95,9 @@ try {
     await pause(600);
   }
   await page.getByText("2 parcels, 1 area after joining.").waitFor();
-  await scrollTo(page.locator("p.area-summary"), 2_000);
+  // The joined area over the residents it will reach.
+  await scrollTo(residentMap, 2_500);
+  await scrollTo(page.locator("p.area-summary"), 1_500);
 
   await page.getByRole("textbox", { name: "Title" }).fill("Gas leak");
   await page

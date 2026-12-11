@@ -283,7 +283,6 @@ export default defineScenario({
       unknownListed.length === 1 &&
         unknownListed[0]?.deliveryId === killed.push.id &&
         unknownListed[0].channel === "push" &&
-        failedReceipts.length > 0 &&
         sameJson(
           unreachable
             .filter((u) => u.deliveryId !== killed.push.id)

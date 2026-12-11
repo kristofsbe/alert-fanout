@@ -136,7 +136,17 @@ export default defineScenario({
   name: "alert-send",
   description:
     "One alert through every real entry point with light provider chaos; the database matches the provider ledgers and an independent PostGIS selection",
-  covers: ["app/**", "adapters/**", "core/**", "contracts/**"],
+  covers: [
+    "app/**",
+    "adapters/**",
+    "core/**",
+    "contracts/**",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "compose.yaml",
+    ".node-version",
+  ],
   async run(ctx) {
     const stack = await composeUp(ctx, ["postgres", "rabbitmq", "valkey"]);
     const ownerUrl = stack.postgresUrl ?? "";

@@ -402,10 +402,8 @@ export function assertOracle(
     const wrong = rows.filter(
       (r) => (acc.get(r.delivery_key)?.[0]?.terminalStatus ?? null) !== r.outcome_state,
     );
-    ctx.assert(
-      `${label}: every outcome equals the ledger's terminalStatus`,
-      wrong.length === 0,
-      { mismatched: wrong.slice(0, 5) },
-    );
+    ctx.assert(`${label}: every outcome equals the ledger's terminalStatus`, wrong.length === 0, {
+      mismatched: wrong.slice(0, 5),
+    });
   }
 }

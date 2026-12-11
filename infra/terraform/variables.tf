@@ -55,24 +55,35 @@ variable "services" {
     desired_count = number
     cpu           = number
     memory        = number
+    environment   = optional(map(string), {})
   }))
   default = {
     "api"          = { command = ["node", "app/api/main.ts"], desired_count = 1, cpu = 512, memory = 1024 }
     "fanout"       = { command = ["node", "app/fanout/main.ts"], desired_count = 1, cpu = 512, memory = 1024 }
     "dispatcher"   = { command = ["node", "app/dispatcher/main.ts"], desired_count = 1, cpu = 256, memory = 512 }
-    "worker-sms"   = { command = ["node", "app/worker-sms/main.ts"], desired_count = 2, cpu = 256, memory = 512 }
-    "worker-email" = { command = ["node", "app/worker-email/main.ts"], desired_count = 2, cpu = 256, memory = 512 }
-    "worker-push"  = { command = ["node", "app/worker-push/main.ts"], desired_count = 2, cpu = 256, memory = 512 }
+    "worker-sms"   = { command = ["node", "app/worker/main.ts"], desired_count = 2, cpu = 256, memory = 512, environment = { CHANNEL = "sms" } }
+    "worker-email" = { command = ["node", "app/worker/main.ts"], desired_count = 2, cpu = 256, memory = 512, environment = { CHANNEL = "email" } }
+    "worker-push"  = { command = ["node", "app/worker/main.ts"], desired_count = 2, cpu = 256, memory = 512, environment = { CHANNEL = "push" } }
     "receipts"     = { command = ["node", "app/receipts/main.ts"], desired_count = 1, cpu = 256, memory = 512 }
     "reaper"       = { command = ["node", "app/reaper/main.ts"], desired_count = 1, cpu = 256, memory = 512 }
-    "fake-sms"     = { command = ["node", "app/fake-sms/main.ts"], desired_count = 1, cpu = 256, memory = 512 }
-    "fake-email"   = { command = ["node", "app/fake-email/main.ts"], desired_count = 1, cpu = 256, memory = 512 }
-    "fake-push"    = { command = ["node", "app/fake-push/main.ts"], desired_count = 1, cpu = 256, memory = 512 }
+    "fake-sms"     = { command = ["node", "app/fake-provider/main.ts"], desired_count = 1, cpu = 256, memory = 512, environment = { CHANNEL = "sms", MODE = "keyed" } }
+    "fake-email"   = { command = ["node", "app/fake-provider/main.ts"], desired_count = 1, cpu = 256, memory = 512, environment = { CHANNEL = "email", MODE = "unkeyed" } }
+    "fake-push"    = { command = ["node", "app/fake-provider/main.ts"], desired_count = 1, cpu = 256, memory = 512, environment = { CHANNEL = "push", MODE = "keyed" } }
   }
 
   validation {
     condition     = contains(keys(var.services), "api")
     error_message = "services must contain an api entry (the load balancer targets it)."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for svc in values(var.services) : [
+        for name in keys(svc.environment) :
+        length(regexall("(?i)(password|passwd|secret|token|credential|username|api_?key|private_?key)", name)) == 0
+      ]
+    ]))
+    error_message = "services[*].environment must not carry credentials: its values are plain text in the task definition."
   }
 }
 

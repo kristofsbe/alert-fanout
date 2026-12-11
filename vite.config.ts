@@ -116,6 +116,29 @@ export default defineConfig({
         command: "node scripts/tools.ts",
         cache: false,
       },
+      // Benchmark (docs/benchmark.md). Local: the bench-local scenario at a chosen size
+      // (`vp run bench:local --residents 300000`). AWS: each accepts --dry-run, and runs for real
+      // only with AF_BENCH_I_AM_KRISTOF=1.
+      "bench:local": {
+        command: "node scripts/bench-local.ts",
+        cache: false,
+      },
+      "bench:up": {
+        command: "node scripts/bench-aws.ts up",
+        cache: false,
+      },
+      bench: {
+        command: "node scripts/bench-aws.ts run",
+        cache: false,
+      },
+      "bench:down": {
+        command: "node scripts/bench-aws.ts down",
+        cache: false,
+      },
+      "bench:leftovers": {
+        command: "node scripts/bench-aws.ts leftovers",
+        cache: false,
+      },
     },
   },
 });

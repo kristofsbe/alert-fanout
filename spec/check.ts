@@ -2,8 +2,10 @@
 // known-wrong variant (blind resend in unkeyed mode) to violate the claim, so the check is not vacuous.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { ensureEvaluator } from "./evaluator.ts";
 
 const root = resolve(import.meta.dirname, "..");
+await ensureEvaluator(root);
 const quint = resolve(root, "node_modules", ".bin", "quint");
 const spec = resolve(import.meta.dirname, "delivery.qnt");
 const samples = process.env["QUINT_SAMPLES"] ?? "20000";

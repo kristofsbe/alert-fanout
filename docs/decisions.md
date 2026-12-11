@@ -133,7 +133,6 @@ Parked:
 - Unreachable list: a delivery whose receipt says `failed` is listed next to `failed` and `unknown` attempts, in the API and the UI.
 - Proof coverage: `alert-send`, `ui-send` and `bench-local` run the whole stack, so any runtime path, manifest, the lockfile or `compose.yaml` selects them (`proof/coverage.test.ts`).
 - ECS: runtime services log in as `af_app` from their own secret; only `migrate` and `bench` get the owner login.
-
 - Mode safety: a worker does not trust `PROVIDER_MODE` alone. At startup it reads the provider's live channel and mode (`GET /v1/health`) and exits 1 on any mismatch with `CHANNEL`, `PROVIDER_MODE` or `channel_settings`. Every send carries `Expected-Provider-Mode`; the provider answers a missing or different value with `412 mode_mismatch` before anything else, so nothing is accepted. The worker treats it as a configuration error: the delivery goes back to `queued(n+1)` as not sent and the process exits 1. Sends already in flight are refused too, so each can use one attempt; one already on its last attempt ends `failed`. Real providers have no such header; this holds against the fake-provider contract.
 
 ### Parked review findings

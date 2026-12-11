@@ -87,7 +87,7 @@ describe("selectPack", () => {
     ["a red summary", { ok: false }, /red/],
     ["a failed assertion", { assertions: [{ name: "x", ok: false }] }, /red/],
     ["no assertions", { assertions: [] }, /red/],
-  ] as const)("refuses %s", (_label, over, message) => {
+  ] satisfies [string, Over, RegExp][])("refuses %s", (_label, over, message) => {
     const results = [result("alert-send", over), result("stack-up"), result("ui-send")];
     expect(() => selectPack(input({ results }))).toThrow(message);
   });

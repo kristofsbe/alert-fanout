@@ -92,7 +92,7 @@ function NewAlert() {
     error === undefined ? undefined : `${id}-error`;
 
   return (
-    <form className="new-alert" onSubmit={(e) => void onSubmit(e)} noValidate>
+    <div className="new-alert">
       <h1>New alert</h1>
 
       {problem && (
@@ -138,79 +138,82 @@ function NewAlert() {
         )}
       </section>
 
-      <section aria-labelledby={`${ids.title}-h`}>
-        <h2 id={`${ids.title}-h`}>Message</h2>
-        <div className="field">
-          <label htmlFor={ids.title}>Title</label>
-          <input
-            id={ids.title}
-            name="title"
-            value={title}
-            maxLength={120}
-            onChange={(e) => setTitle(e.target.value)}
-            aria-invalid={errorFor("title") !== undefined}
-            aria-describedby={describe(ids.title, errorFor("title"))}
-          />
-          {errorFor("title") && (
-            <p className="field-error" id={`${ids.title}-error`}>
-              {errorFor("title")}
-            </p>
-          )}
-        </div>
-        <div className="field">
-          <label htmlFor={ids.body}>Message</label>
-          <textarea
-            id={ids.body}
-            name="body"
-            rows={4}
-            value={body}
-            maxLength={1000}
-            onChange={(e) => setBody(e.target.value)}
-            aria-invalid={errorFor("body") !== undefined}
-            aria-describedby={describe(ids.body, errorFor("body"))}
-          />
-          {errorFor("body") && (
-            <p className="field-error" id={`${ids.body}-error`}>
-              {errorFor("body")}
-            </p>
-          )}
-        </div>
-      </section>
-
-      <fieldset
-        className="channels"
-        aria-invalid={errorFor("channels") !== undefined}
-        aria-describedby={describe(ids.channels, errorFor("channels"))}
-      >
-        <legend>Channels</legend>
-        {CHANNELS.map((ch) => (
-          <label key={ch} className="check">
+      {/* The editor stays outside the form: Enter in its coordinate fields must not send. */}
+      <form onSubmit={(e) => void onSubmit(e)} noValidate>
+        <section aria-labelledby={`${ids.title}-h`}>
+          <h2 id={`${ids.title}-h`}>Message</h2>
+          <div className="field">
+            <label htmlFor={ids.title}>Title</label>
             <input
-              type="checkbox"
-              name="channels"
-              value={ch}
-              checked={channels.includes(ch)}
-              onChange={(e) =>
-                setChannels((cs) =>
-                  e.target.checked
-                    ? CHANNELS.filter((c) => c === ch || cs.includes(c))
-                    : cs.filter((c) => c !== ch),
-                )
-              }
+              id={ids.title}
+              name="title"
+              value={title}
+              maxLength={120}
+              onChange={(e) => setTitle(e.target.value)}
+              aria-invalid={errorFor("title") !== undefined}
+              aria-describedby={describe(ids.title, errorFor("title"))}
             />
-            {CHANNEL_LABEL[ch]}
-          </label>
-        ))}
-        {errorFor("channels") && (
-          <p className="field-error" id={`${ids.channels}-error`}>
-            {errorFor("channels")}
-          </p>
-        )}
-      </fieldset>
+            {errorFor("title") && (
+              <p className="field-error" id={`${ids.title}-error`}>
+                {errorFor("title")}
+              </p>
+            )}
+          </div>
+          <div className="field">
+            <label htmlFor={ids.body}>Message</label>
+            <textarea
+              id={ids.body}
+              name="body"
+              rows={4}
+              value={body}
+              maxLength={1000}
+              onChange={(e) => setBody(e.target.value)}
+              aria-invalid={errorFor("body") !== undefined}
+              aria-describedby={describe(ids.body, errorFor("body"))}
+            />
+            {errorFor("body") && (
+              <p className="field-error" id={`${ids.body}-error`}>
+                {errorFor("body")}
+              </p>
+            )}
+          </div>
+        </section>
 
-      <button type="submit" className="primary" disabled={sending} aria-busy={sending}>
-        {sending ? "Sending…" : "Send alert"}
-      </button>
-    </form>
+        <fieldset
+          className="channels"
+          aria-invalid={errorFor("channels") !== undefined}
+          aria-describedby={describe(ids.channels, errorFor("channels"))}
+        >
+          <legend>Channels</legend>
+          {CHANNELS.map((ch) => (
+            <label key={ch} className="check">
+              <input
+                type="checkbox"
+                name="channels"
+                value={ch}
+                checked={channels.includes(ch)}
+                onChange={(e) =>
+                  setChannels((cs) =>
+                    e.target.checked
+                      ? CHANNELS.filter((c) => c === ch || cs.includes(c))
+                      : cs.filter((c) => c !== ch),
+                  )
+                }
+              />
+              {CHANNEL_LABEL[ch]}
+            </label>
+          ))}
+          {errorFor("channels") && (
+            <p className="field-error" id={`${ids.channels}-error`}>
+              {errorFor("channels")}
+            </p>
+          )}
+        </fieldset>
+
+        <button type="submit" className="primary" disabled={sending} aria-busy={sending}>
+          {sending ? "Sending…" : "Send alert"}
+        </button>
+      </form>
+    </div>
   );
 }

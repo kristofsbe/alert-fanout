@@ -87,7 +87,11 @@ function AlertPage() {
         {live}
       </div>
       {progress && <Counters progress={progress} />}
-      <Unreachable alertId={alertId} refreshKey={done ? 1 : 0} />
+      {/* Reload the list whenever the number of failed or unknown deliveries changes. */}
+      <Unreachable
+        alertId={alertId}
+        refreshKey={progress ? progress.totals.failed + progress.totals.unknown : 0}
+      />
     </div>
   );
 }
@@ -163,6 +167,8 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
   /** `after` cursor of every page up to the current one. */
   const [cursors, setCursors] = useState<number[]>([0]);
   const [page, setPage] = useState<UnreachablePage | undefined>();
+  /** The `after` cursor the shown page was loaded for. */
+  const [loadedFor, setLoadedFor] = useState<number | undefined>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const after = cursors.at(-1) ?? 0;
@@ -180,6 +186,7 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
           return;
         }
         setPage(UnreachablePage.parse(await res.json()));
+        setLoadedFor(from);
         setError(undefined);
       } catch (e) {
         setError(`The API could not be reached: ${String(e)}`);
@@ -200,7 +207,13 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
   };
   const nextAfter = page?.nextAfter ?? null;
   return (
-    <section aria-labelledby={headingId} aria-busy={loading}>
+    <section
+      className="unreachable-list"
+      aria-labelledby={headingId}
+      aria-busy={loading}
+      data-cursor={after}
+      data-loaded-for={loadedFor}
+    >
       <h2 id={headingId}>Could not be reached</h2>
       <p className="hint">
         Deliveries whose last attempt failed or stayed unknown, {PAGE_SIZE} per page.

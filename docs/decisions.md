@@ -89,6 +89,15 @@ Parked:
 - The PR files API caps at 3,000 files: no PR here comes near it.
 - README link to the corrections ledger: part of the README checklist at the end of the lane.
 
+## D8 · Fake provider: choices the contract leaves open (2026-12-11)
+
+- Order per request: validate, quota, random draws, `failBeforeAccept`, keyed lookup. Replays and conflicts use quota and can also get a 503.
+- The ledger decides everything when the request arrives; latency and hangs only delay the response. The acceptance exists before the 202 is sent.
+- One seeded generator with fixed draw counts per request kind (documented in `app/fake-provider/ledger.ts`), so changing one rate never shifts later draws.
+- A receipt counts as emitted once the receiver answers 2xx; `pendingReceipts` includes copies in flight or retrying. A duplicate is exactly one extra copy.
+- `occurredAt` is the scheduled send time, so a reordered `sent` receipt has a later `occurredAt` than the terminal one.
+- Message and receipt ids are deterministic from seed and reset generation; a provider restarted with the same seed repeats them. Scenarios do not restart providers against a database that outlives them.
+
 ## D9 · An existing outcome settles the attempt (2026-12-11)
 
 - The PR #10 verifier found two places where the TS rules and the Quint model disagreed when a receipt had already arrived for a `sending` delivery: keyed ambiguous results (TS retried, Quint accepted) and 429/503 at the attempt limit with `uncertain` set (Quint stayed `unknown`).

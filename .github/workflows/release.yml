@@ -36,6 +36,8 @@ jobs:
           vp test run --project unit --reporter=default --reporter=junit --outputFile.junit="$reports/unit.junit.xml"
           vp test run --project int --reporter=default --reporter=junit --outputFile.junit="$reports/integration.junit.xml"
           node spec/check.ts | tee "$reports/quint.txt"
+      - name: Install Chromium for the UI scenario
+        run: vp exec playwright install --with-deps chromium
       - name: Full proof pack
         env:
           SEED: ${{ github.run_id }}

@@ -60,6 +60,8 @@ jobs:
         with:
           node-version-file: .node-version
           cache: true
+      - name: Install Chromium for the UI scenario
+        run: vp exec playwright install --with-deps chromium
       - name: Touched scenarios (pull request)
         if: github.event_name == 'pull_request'
         env:

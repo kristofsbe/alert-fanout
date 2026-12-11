@@ -115,3 +115,12 @@ Parked:
 - The PR #12 verifier found a deadlock: concurrent batch claims and the reaper locked shared progress-counter rows in different orders. All of them now lock deliveries in counter-row order.
 - A lease that ends exactly at `now` counts as expired, as in `core/attempt.ts`.
 - `af_app` passes the clock (`p_now`, lease deadlines) to the functions, so it could reap a lease that is still live. Kept: the protocol stays safe (the delivery becomes uncertain; keyed retries with the same key, unkeyed stops at `unknown`), and tests drive time explicitly.
+
+## D12 · Operator UI dependencies (2026-12-11)
+
+- `app/ui` is a pnpm workspace package: TanStack Start 1.170.1 with TanStack Router 1.171.0 (the version Start pins), React and react-dom 19.3.1, `@types/react` 19.3.3 and `@types/react-dom` 19.3.0 (type checking only).
+- `@kristofsbe/parcel-editor` 0.2.1 comes from its GitHub release tarball, pinned by URL and sha256 (checked against the release's SHA256SUMS); nothing for it comes from npm. It brings maplibre-gl 6.22.0, terra-draw 1.40.0, terra-draw-maplibre-gl-adapter 1.5.0 and proj4 2.23.0.
+- `@playwright/test` 1.65.2 for the `ui-send` proof scenario; CI installs Chromium before the proof job.
+- The browser calls `/api` on its own origin and the UI server forwards it, so the API needs no CORS.
+- The area sent to the API is the exact union of the drawn parcels (shared edges dropped), because the database refuses an invalid MultiPolygon.
+- Not added: `@vitejs/plugin-react` (hot reload in development only); `vp run ui:dev` is a build plus preview.

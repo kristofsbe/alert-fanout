@@ -95,6 +95,9 @@ export function nextAttempt(
           return ok(giveUp(n, state.uncertain, "rejected", ctx));
         case "retryable":
           return ok(retry(n, state.uncertain, ctx));
+        case "mode_mismatch":
+          // Not sent (the provider refused before accepting): like retryable. The worker stops.
+          return ok(retry(n, state.uncertain, ctx));
         case "ambiguous":
           return ok(ctx.mode === "keyed" ? retry(n, true, ctx) : unknownOrAccepted(n, ctx));
         case "key_conflict":

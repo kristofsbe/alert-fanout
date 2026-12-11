@@ -1,10 +1,11 @@
 // The batch handler against the real database functions, with a stub provider and quota:
-// mode safety (startup check, batch check, per-delivery guard) and the per-delivery claim (a
-// crash mid-batch leaves only the send in flight in `sending`).
+// mode safety (startup check, batch check, per-delivery guard, a provider that refuses the mode)
+// and the per-delivery claim (a crash mid-batch leaves only the send in flight in `sending`).
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import type { Channel } from "../../contracts/alerts.ts";
 import type { ProviderMode } from "../../contracts/fake-provider.ts";
-import type { ProviderClient } from "../../adapters/provider/client.ts";
+import { createProviderClient, type ProviderClient } from "../../adapters/provider/client.ts";
+import { createFakeProvider } from "../fake-provider/app.ts";
 import type { Quota } from "../../adapters/quota/token-bucket.ts";
 import { alertWithDeliveries, insertResidentsInSquare } from "../../adapters/db/fixtures.ts";
 import { channelSettingsMode, claimDeliveryForSend } from "../../adapters/db/repo.ts";
@@ -36,8 +37,10 @@ function stubProvider() {
         result: { kind: "response", status: 202, body: { kind: "accepted", replayed: false } },
         providerMessageId: `pm-${sent.length}`,
         retryAfterSeconds: null,
+        providerMode: null,
       });
     },
+    info: () => Promise.reject(new Error("not used")),
   };
   return { provider, sent };
 }
@@ -46,6 +49,10 @@ function handler(
   providerMode: ProviderMode,
   provider: ProviderClient,
   afterAccept: () => void = () => {},
+  onFatal: (e: Error) => void = (e) => {
+    throw e;
+  },
+  signal: AbortSignal = new AbortController().signal,
 ) {
   return createBatchHandler({
     sql: db.app,
@@ -60,8 +67,9 @@ function handler(
     backoff: { baseMs: 1, capMs: 2 },
     maxRetryAfterMs: 10,
     limit: (task) => task(),
+    onFatal,
     afterAccept,
-    signal: new AbortController().signal,
+    signal,
     rng: () => 0.5,
     log: () => {},
   });
@@ -101,6 +109,45 @@ describe("mode safety", () => {
       select count(*)::int as n from attempt_log l join deliveries d on d.id = l.delivery_id
        where d.alert_id = ${alertId}`;
     expect(logged[0]!.n).toBe(0);
+  });
+
+  test("a provider whose live mode is not PROVIDER_MODE refuses with 412: nothing accepted, deliveries queued, onFatal stops the worker", async () => {
+    const { alertId } = await alertWithDeliveries(db, { mode: "keyed" });
+    // channel_settings and PROVIDER_MODE say keyed; the provider was switched to unkeyed.
+    const fake = createFakeProvider({ channel: "sms", mode: "unkeyed", seed: 1 });
+    const provider = createProviderClient({
+      baseUrl: "http://fake.test",
+      expectedMode: "keyed",
+      fetch: (url, init) => Promise.resolve(fake.app.request(url, init)),
+    });
+    const stop = new AbortController();
+    const fatal: Error[] = [];
+    const h = handler(
+      "keyed",
+      provider,
+      () => {},
+      (e) => {
+        fatal.push(e);
+        stop.abort();
+      },
+      stop.signal,
+    );
+    await expect(h(await batchOf(alertId))).rejects.toThrow(/not settled/);
+    // Sends already in flight when the first refusal stopped the worker are refused too.
+    expect(fatal.length).toBeGreaterThanOrEqual(1);
+    for (const e of fatal) {
+      expect(e).toBeInstanceOf(ModeMismatchError);
+      expect(e.message).toMatch(/live mode unkeyed, PROVIDER_MODE keyed/);
+    }
+    const l = fake.ledger.snapshot();
+    expect(l.attempts.map((a) => a.result)).toEqual(fatal.map(() => "mode_mismatch"));
+    expect(l.acceptances).toEqual([]);
+    // Each refused delivery is queued(2), neither failed nor uncertain; the rest stay queued(1).
+    expect(await states(alertId)).toEqual({ queued: 6 });
+    const refused = await db.app<{ attempt_no: number; attempt_uncertain: boolean }[]>`
+      select attempt_no, attempt_uncertain from deliveries
+       where alert_id = ${alertId} and attempt_no > 1`;
+    expect(refused).toEqual(fatal.map(() => ({ attempt_no: 2, attempt_uncertain: false })));
   });
 
   test("the matching mode sends every delivery once", async () => {
@@ -157,6 +204,9 @@ describe("per-delivery claim", () => {
           return run;
         };
       })(),
+      onFatal: (e) => {
+        throw e;
+      },
       afterAccept: () => {
         hits += 1;
         if (hits === 3) {

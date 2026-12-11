@@ -3,7 +3,7 @@
 //
 // Randomness: one PRNG per ledger, seeded from `seed` (re-seeded on reset or a new seed).
 // Draw order, so a seed replays exactly for the same request sequence and clock:
-//   - A request that fails validation or gets 429 draws nothing.
+//   - A request that fails validation (wrong expected mode included) or gets 429 draws nothing.
 //   - Every other send draws 4 values, in this order:
 //       r0 latency (ms in latencyMs), r1 failBeforeAccept, r2 failAfterAccept, r3 hangAfterAccept.
 //   - A send that creates a new acceptance then draws 9 more, in this order:
@@ -164,6 +164,14 @@ export class FakeLedger {
     nowMs: number,
   ): number {
     return this.#attempt(nowMs, idempotencyKey, clientReference, "invalid", null);
+  }
+
+  /**
+   * Records a send whose expected mode was missing or not the live mode. Draws nothing, takes no
+   * quota token, accepts nothing. Returns its seq.
+   */
+  recordModeMismatch(idempotencyKey: string | null, nowMs: number): number {
+    return this.#attempt(nowMs, idempotencyKey, null, "mode_mismatch", null);
   }
 
   /**

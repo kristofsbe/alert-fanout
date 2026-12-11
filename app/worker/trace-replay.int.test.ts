@@ -64,6 +64,7 @@ async function harness(mode: ProviderMode) {
   });
   const client = createProviderClient({
     baseUrl: "http://fake.test",
+    expectedMode: mode,
     fetch: (url, init) => Promise.resolve(provider.app.request(url, init)),
   });
   let claimed: ClaimedDelivery | undefined;

@@ -7,7 +7,9 @@ import type { Channel } from "../../contracts/alerts.ts";
 import {
   ControlRequest,
   DeliveryKeyHex,
+  EXPECTED_MODE_HEADER,
   SendMessageRequest,
+  type ProviderHealth,
   type ProviderMode,
   type SendMessageError,
 } from "../../contracts/fake-provider.ts";
@@ -94,9 +96,14 @@ export function createFakeProvider(opts: FakeProviderOptions) {
   }
 
   const app = new Hono()
-    .get("/v1/health", (c) =>
-      c.json({ status: "ok" as const, channel: ledger.config.channel, mode: ledger.config.mode }),
-    )
+    .get("/v1/health", (c) => {
+      const body: ProviderHealth = {
+        status: "ok",
+        channel: ledger.config.channel,
+        mode: ledger.config.mode,
+      };
+      return c.json(body);
+    })
     .get("/v1/ledger", (c) => c.json(ledger.snapshot()))
     .post(
       "/v1/_control",
@@ -119,6 +126,19 @@ export function createFakeProvider(opts: FakeProviderOptions) {
     )
     .post(
       "/v1/messages",
+      // Mode first, before the key, the body and the quota: a sender that relies on another mode
+      // (or names none) must not get anything accepted.
+      validator("header", (headers, c) => {
+        const providerMode = ledger.config.mode;
+        if (headers[EXPECTED_MODE_HEADER] !== providerMode) {
+          const key = headers[IDEMPOTENCY_KEY] ?? null;
+          const attemptSeq = ledger.recordModeMismatch(key, now());
+          log?.({ msg: "attempt", result: "mode_mismatch", attemptSeq });
+          const body: SendMessageError = { error: "mode_mismatch", attemptSeq, providerMode };
+          return c.json(body, 412);
+        }
+        return {};
+      }),
       validator("header", (headers, c) => {
         const key = headers[IDEMPOTENCY_KEY];
         if (key === undefined || !DeliveryKeyHex.safeParse(key).success) {

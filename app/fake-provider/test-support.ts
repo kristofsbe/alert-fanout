@@ -1,8 +1,8 @@
 // Fixtures for the fake-provider unit tests (synthetic data only).
 import { createHash } from "node:crypto";
 import type { Channel } from "../../contracts/alerts.ts";
-import type { SendMessageRequest } from "../../contracts/fake-provider.ts";
-import type { FakeProviderApp } from "./app.ts";
+import { EXPECTED_MODE_HEADER, type SendMessageRequest } from "../../contracts/fake-provider.ts";
+import type { FakeProvider } from "./app.ts";
 
 export const T0 = Date.UTC(2026, 0, 1);
 
@@ -30,16 +30,25 @@ export function message(
   return { channel, to: "+32000000000", title: "Test alert", body, clientReference: k };
 }
 
+/**
+ * POST /v1/messages. The expected-mode header defaults to the provider's live mode; `headers`
+ * overrides it (and every other header).
+ */
 export function send(
-  app: FakeProviderApp,
+  p: Pick<FakeProvider, "app" | "ledger">,
   k: string,
   body: unknown = message(k),
   headers: Record<string, string> = {},
 ): Promise<Response> {
   return Promise.resolve(
-    app.request("/v1/messages", {
+    p.app.request("/v1/messages", {
       method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": k, ...headers },
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": k,
+        [EXPECTED_MODE_HEADER]: p.ledger.config.mode,
+        ...headers,
+      },
       body: typeof body === "string" ? body : JSON.stringify(body),
     }),
   );

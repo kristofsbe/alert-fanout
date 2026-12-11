@@ -128,3 +128,4 @@ Parked:
 ## Review round · end of lane (Sol, 2026-12-11)
 
 - Release: the build job runs with `contents: read` and refuses a tag whose commit is not on `main`; only the publish job gets `contents: write`. A tag ruleset blocks updating or deleting `v*` tags.
+- Proof pack: `scripts/proof-pack.ts` packs one proof run (one `runId`) that covers every scenario in `proof/scenarios/`, at HEAD from a clean worktree, with each scenario's required artifacts and the unit, integration and Quint reports. Output from other runs of the same commit stays out of the zip.

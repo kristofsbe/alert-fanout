@@ -37,15 +37,25 @@ export const SendMessageAccepted = z.strictObject({
 export type SendMessageAccepted = z.infer<typeof SendMessageAccepted>;
 
 /**
- * Error responses. 400 invalid request, 409 keyed mode: the same key with a different payload,
- * 429 rate limited (header Retry-After, seconds), 503 failed before acceptance (nothing recorded).
- * A 500, a reset connection or a timeout is ambiguous: the message may or may not be accepted.
+ * Error body. Only the pairs in `PROVES_NO_NEW_ACCEPTANCE` prove that this attempt added no
+ * acceptance, and only when the body parses with this schema (it carries the ledger's attemptSeq,
+ * so an intermediary's 4xx/5xx page never qualifies). Everything else is uncertain, including
+ * 409 key_conflict: in keyed mode it means the key already has an acceptance.
  */
 export const SendMessageError = z.strictObject({
   error: z.enum(["invalid_request", "key_conflict", "rate_limited", "unavailable", "internal"]),
+  /** Sequence of the provider's ledger attempt that produced this response. */
+  attemptSeq: z.number().int().positive(),
   retryAfterSeconds: z.number().int().nonnegative().optional(),
 });
 export type SendMessageError = z.infer<typeof SendMessageError>;
+
+/** HTTP status → the `error` value that, together, prove this attempt added no acceptance. */
+export const PROVES_NO_NEW_ACCEPTANCE = {
+  400: "invalid_request",
+  429: "rate_limited",
+  503: "unavailable",
+} as const satisfies Partial<Record<number, SendMessageError["error"]>>;
 
 // ---- Receipts (provider -> POST {receiptUrl}) --------------------------------------------
 
@@ -57,17 +67,21 @@ export const TERMINAL_STATUSES = [
   "failed",
 ] as const satisfies readonly ReceiptStatus[];
 
-export const Receipt = z.strictObject({
-  /** Same id on every redelivery of the same receipt. */
+const ReceiptBase = {
+  /** Unique per provider instance (one per channel); the same id on every redelivery. */
   receiptId: z.string().min(1),
   providerMessageId: z.string().min(1),
   clientReference: DeliveryKeyHex,
   channel: Channel,
-  status: ReceiptStatus,
-  /** 1 = sent, 2 = terminal. A lower sequence arriving later is stale. */
-  sequence: z.number().int().min(1).max(2),
   occurredAt: z.iso.datetime(),
-});
+};
+
+/** `sent` always has sequence 1, a terminal status sequence 2. A lower sequence arriving later is stale. */
+export const Receipt = z.discriminatedUnion("status", [
+  z.strictObject({ ...ReceiptBase, status: z.literal("sent"), sequence: z.literal(1) }),
+  z.strictObject({ ...ReceiptBase, status: z.literal("delivered"), sequence: z.literal(2) }),
+  z.strictObject({ ...ReceiptBase, status: z.literal("failed"), sequence: z.literal(2) }),
+]);
 export type Receipt = z.infer<typeof Receipt>;
 
 // ---- Ledger: GET /v1/ledger (oracle, test-only) ------------------------------------------
@@ -120,15 +134,15 @@ export type Ledger = z.infer<typeof Ledger>;
 // ---- Control: POST /v1/_control (test-only) ----------------------------------------------
 
 const Rate = z.number().min(0).max(1);
+const Range = z
+  .strictObject({ min: z.number().int().nonnegative(), max: z.number().int().nonnegative() })
+  .refine((r) => r.min <= r.max, "min must be <= max");
 
-export const ChaosConfig = z.strictObject({
+const ChaosShape = z.strictObject({
   /** Provider-side quota: messages per second accepted; excess gets 429. */
   ratePerSecond: z.number().positive(),
   burst: z.number().int().positive(),
-  latencyMs: z.strictObject({
-    min: z.number().int().nonnegative(),
-    max: z.number().int().nonnegative(),
-  }),
+  latencyMs: Range,
   failBeforeAccept: Rate,
   /** Accept (ledger entry), then answer 500: the caller cannot know it was accepted. */
   failAfterAccept: Rate,
@@ -143,17 +157,32 @@ export const ChaosConfig = z.strictObject({
   duplicateReceipt: Rate,
   /** Share of messages whose `sent` receipt is emitted after the terminal one. */
   reorderReceipts: Rate,
-  receiptDelayMs: z.strictObject({
-    min: z.number().int().nonnegative(),
-    max: z.number().int().nonnegative(),
-  }),
+  receiptDelayMs: Range,
+});
+/** A full chaos config. Validate the merged result (defaults + partial overrides) with this. */
+export const ChaosConfig = ChaosShape.superRefine((c, ctx) => {
+  if (c.hangAfterAccept > 0 && c.hangMs <= 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["hangMs"],
+      message: "hangMs must be > 0 when hangAfterAccept > 0",
+    });
+  }
+  if (c.failBeforeAccept + c.failAfterAccept + c.hangAfterAccept > 1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["failBeforeAccept"],
+      message: "failure rates must sum to <= 1",
+    });
+  }
 });
 export type ChaosConfig = z.infer<typeof ChaosConfig>;
 
 export const ControlRequest = z.strictObject({
   mode: ProviderMode.optional(),
   seed: z.number().int().optional(),
-  chaos: ChaosConfig.partial().optional(),
+  /** Partial override; the provider validates the merged config with `ChaosConfig`. */
+  chaos: ChaosShape.partial().optional(),
   receiptUrl: z.url().optional(),
   /** Pause or resume receipt emission (to hold receipts back while a worker is killed). */
   receiptsPaused: z.boolean().optional(),

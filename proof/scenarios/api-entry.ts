@@ -4,7 +4,7 @@
 import { resolve } from "node:path";
 import { hc } from "hono/client";
 import type { AppType } from "../../app/api/app.ts";
-import type { CreateAlertRequest } from "../../contracts/alerts.ts";
+import { CreateAlertAccepted, type CreateAlertRequest } from "../../contracts/alerts.ts";
 import { killPid, startNode, waitForHttp } from "../lib/process.ts";
 import { defineScenario } from "../lib/scenario.ts";
 
@@ -57,11 +57,12 @@ export default defineScenario({
         },
       }),
     );
-    const createdBody = created.status === 202 ? await created.json() : undefined;
+    const createdRaw: unknown = await created.json();
+    const createdBody = CreateAlertAccepted.safeParse(createdRaw);
     ctx.assert(
-      "typed hc POST /alerts returns 202 with an alert id",
-      createdBody?.status === "accepted",
-      createdBody,
+      "typed hc POST /alerts returns 202 with a body that parses as CreateAlertAccepted",
+      created.status === 202 && createdBody.success,
+      createdRaw,
     );
 
     const notJson = await fetch(`${base}/alerts`, {
@@ -72,34 +73,51 @@ export default defineScenario({
     const notJsonBody = (await notJson.json()) as unknown;
     ctx.assert("syntactically broken JSON gets 400", notJson.status === 400, notJsonBody);
 
-    const openRing = {
-      area: {
-        type: "Polygon",
-        coordinates: [
-          [
-            [4.7, 50.87],
-            [4.71, 50.87],
-            [4.71, 50.88],
-            [4.7, 50.88],
-          ],
+    const post = (body: unknown) =>
+      fetch(`${base}/alerts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const issuePaths = async (res: Response) =>
+      new Set(((await res.json()) as { issues?: { path: string }[] }).issues?.map((i) => i.path));
+    const message = { title: "x", body: "y" };
+    const openRingArea = {
+      type: "Polygon",
+      coordinates: [
+        [
+          [4.7, 50.87],
+          [4.71, 50.87],
+          [4.71, 50.88],
+          [4.7, 50.88],
         ],
-      },
-      message: { title: "x", body: "y" },
-      channels: ["sms", "sms", "fax"],
+      ],
     };
-    const invalid = await fetch(`${base}/alerts`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(openRing),
-    });
-    const invalidBody = (await invalid.json()) as { issues?: { path: string }[] };
-    const paths = new Set(invalidBody.issues?.map((i) => i.path));
+
+    const openRing = await post({ area: openRingArea, message, channels: ["sms"] });
+    const openRingPaths = await issuePaths(openRing);
     ctx.assert(
-      "schema-invalid body gets 400 naming each bad field",
-      invalid.status === 400 &&
-        paths.has("area.coordinates.0") &&
-        [...paths].some((p) => p.startsWith("channels")),
-      invalidBody,
+      "open ring gets 400 naming area.coordinates.0",
+      openRing.status === 400 &&
+        openRingPaths.has("area.coordinates.0") &&
+        openRingPaths.size === 1,
+      [...openRingPaths],
+    );
+
+    const duplicate = await post({ area: square, message, channels: ["sms", "sms"] });
+    const duplicatePaths = await issuePaths(duplicate);
+    ctx.assert(
+      "duplicate channels get 400 naming channels",
+      duplicate.status === 400 && duplicatePaths.has("channels") && duplicatePaths.size === 1,
+      [...duplicatePaths],
+    );
+
+    const unknownChannel = await post({ area: square, message, channels: ["fax"] });
+    const unknownPaths = await issuePaths(unknownChannel);
+    ctx.assert(
+      "unknown channel gets 400 naming channels.0",
+      unknownChannel.status === 400 && unknownPaths.has("channels.0") && unknownPaths.size === 1,
+      [...unknownPaths],
     );
 
     const extra = await fetch(`${base}/alerts`, {

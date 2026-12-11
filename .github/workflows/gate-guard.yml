@@ -24,7 +24,8 @@ jobs:
         run: |
           set -euo pipefail
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
-          gates='^(\.github/|lint/rules/|lint/rule-tests/|lint/canaries/|lint/check\.ts$|proof/scenarios/|proof/thresholds|sgconfig\.yml$|\.gitleaks\.toml$|vite\.config\.ts$|scripts/(secrets|workflows-lint|tools)\.ts$)'
+          # Gates and the code that implements them. package.json and lockfiles stay unprotected.
+          gates='^(\.github/|lint/|proof/run\.ts$|proof/lib/|proof/scenarios/|proof/thresholds|spec/|scripts/|infra/terraform/(check\.ts$|tests/)|tsconfig\.json$|vite\.config\.ts$|sgconfig\.yml$|\.gitleaks\.toml$)'
           touched=$(printf '%s\n' "$files" | grep -E "$gates" || true)
           if [ -z "$touched" ]; then
             echo "No gate files touched."

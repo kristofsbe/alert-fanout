@@ -28,6 +28,11 @@ jobs:
         with:
           node-version-file: .node-version
           cache: true
+      - name: Cache pinned tools (gitleaks, actionlint, zizmor, terraform + providers)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/tools.ts', 'infra/terraform/.terraform.lock.hcl') }}
       - run: vp run verify
 
   integration:
@@ -60,6 +65,8 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SEED: ${{ github.run_id }}
+          # A deleted scenario fails the run unless the PR carries gate-change (gate-guard enforces the label).
+          PROOF_ALLOW_SCENARIO_REMOVAL: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') && '1' || '0' }}
         run: vp run proof --changed "$BASE_SHA" --seed "$((SEED % 2147483647))"
       - name: Full proof pack (main, nightly)
         if: github.event_name != 'pull_request'

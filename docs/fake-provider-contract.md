@@ -17,25 +17,29 @@ Keyed mode stores key and acceptance in one step (one map write in a single-thre
 
 Request: `Idempotency-Key: <64 hex>` header and `SendMessageRequest` body. `clientReference` is the same delivery key; the provider echoes it in every receipt.
 
-| Response                                     | Meaning                                | Ledger                                      |
-| -------------------------------------------- | -------------------------------------- | ------------------------------------------- |
-| `202 SendMessageAccepted`                    | accepted                               | acceptance + attempt `accepted`             |
-| `200 SendMessageAccepted { replayed: true }` | keyed duplicate                        | attempt `replayed`                          |
-| `400 invalid_request`                        | bad body or header                     | attempt `invalid`                           |
-| `409 key_conflict`                           | keyed, same key, other payload         | attempt `key_conflict`                      |
-| `429 rate_limited` + `Retry-After`           | over the provider quota                | attempt `rate_limited`                      |
-| `503 unavailable`                            | failed before acceptance               | attempt `failed_before_accept`              |
-| `500 internal`                               | **ambiguous**: accepted, then failed   | acceptance + attempt `accepted_then_failed` |
-| no response before the client timeout        | **ambiguous**: accepted, response held | acceptance + attempt `accepted_then_hung`   |
+| Response                                                    | Meaning                                                       | Ledger                                      |
+| ----------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------- |
+| `202 SendMessageAccepted`                                   | accepted                                                      | acceptance + attempt `accepted`             |
+| `200 SendMessageAccepted { replayed: true }`                | keyed duplicate                                               | attempt `replayed`                          |
+| `400 { error: "invalid_request", attemptSeq }`              | bad body or header                                            | attempt `invalid`                           |
+| `409 { error: "key_conflict", attemptSeq }`                 | keyed, the key already has an acceptance with another payload | attempt `key_conflict`                      |
+| `429 { error: "rate_limited", attemptSeq }` + `Retry-After` | over the provider quota                                       | attempt `rate_limited`                      |
+| `503 { error: "unavailable", attemptSeq }`                  | failed before acceptance                                      | attempt `failed_before_accept`              |
+| `500 { error: "internal", attemptSeq }`                     | **ambiguous**: accepted, then failed                          | acceptance + attempt `accepted_then_failed` |
+| no response before the client timeout                       | **ambiguous**: accepted, response held                        | acceptance + attempt `accepted_then_hung`   |
 
-Only a 2xx proves acceptance. Only a 4xx or 503 proves non-acceptance. Anything else is uncertain.
+What proves what:
+
+- Only a 2xx with a `SendMessageAccepted` body proves acceptance.
+- Only these exact pairs prove that **this attempt** added no acceptance: `400` + `invalid_request`, `429` + `rate_limited`, `503` + `unavailable`, each with a body that parses as `SendMessageError` (it carries the ledger's `attemptSeq`). They say nothing about earlier attempts of the same key.
+- Everything else is uncertain: `409 key_conflict` (the key already has an acceptance), `500`, any other status, any body that does not parse (for example a load balancer's error page), a reset connection or a timeout.
 
 ## Receipts
 
-The provider sends receipts to the configured `receiptUrl` with `POST` and a `Receipt` body. It retries on any non-2xx (at least once delivery). Per accepted message:
+Receipt ids are unique per provider instance (one instance per channel). The provider sends receipts to the configured `receiptUrl` with `POST` and a `Receipt` body. It retries on any non-2xx (at least once delivery). Per accepted message:
 
 - The terminal outcome (`delivered` or `failed`) is fixed at acceptance from the seed and stored in the ledger. Every terminal receipt for that message carries this outcome. A share of messages (`noReceipt`) never gets a receipt.
-- `sent` has `sequence` 1, the terminal receipt `sequence` 2. With `reorderReceipts`, `sent` is emitted after the terminal receipt.
+- `sent` always has `sequence` 1 and a terminal receipt `sequence` 2 (the schema rejects other pairs). With `reorderReceipts`, `sent` is emitted after the terminal receipt.
 - With `duplicateReceipt`, a receipt is emitted again with the same `receiptId`.
 - Receipts are delayed by `receiptDelayMs`; they may arrive before the worker records the acceptance.
 - In unkeyed mode a duplicate send creates a second message with its own `providerMessageId` and receipts; both carry the same `clientReference`.
@@ -50,7 +54,12 @@ Receiver rules this contract implies (enforced in the database by `apply_receipt
 
 ## Oracle checks the proof scenarios make
 
-- Keyed: for every key, `acceptances` with that key ≤ 1.
+The ledger must be non-empty and exactly as expected, so a system that skips the provider cannot pass.
+
+- Keyed: for every key, acceptances with that key ≤ 1.
 - Unkeyed: every key with 2 or more acceptances is a duplicate the system caused; the claim allows 0.
-- Every acceptance in the ledger is accepted or `unknown` in the database (never `failed` or `queued`).
+- Every delivery the database reports as `accepted` has a ledger acceptance with the same key and `providerMessageId`; no `accepted` without one.
+- Every ledger acceptance is `accepted` or `unknown` in the database (never `failed` or `queued`).
+- Crash fixtures pin exact numbers: attempts per key and result, acceptances per key, and the final attempt state per key.
+- Unkeyed fixtures pin the visible `unknown` state before receipts are released, and again after the flush for the no-receipt case.
 - After all receipts are flushed, each delivery's outcome in the database equals the ledger's `terminalStatus` for its acceptance (`null` stays without outcome).

@@ -17,6 +17,17 @@
     "noImplicitOverride": true,
     "skipLibCheck": true
   },
-  "include": ["core", "adapters", "app", "proof", "scripts", "lint", "vite.config.ts"],
+  "include": [
+    "spec",
+    "contracts",
+    "core",
+    "adapters",
+    "app",
+    "proof",
+    "scripts",
+    "lint",
+    "infra",
+    "vite.config.ts"
+  ],
   "exclude": ["node_modules", "proof/out", "lint/canaries", "lint/rule-tests"]
 }

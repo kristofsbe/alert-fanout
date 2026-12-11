@@ -198,6 +198,11 @@ export default defineScenario({
         values (${BORDER_RESIDENT_ID}, 'Border street nr 1',
                 ST_SetSRID(ST_MakePoint(${BORDER_POINT.lon}, ${BORDER_POINT.lat}), 4326),
                 '+999000099999', 'border@example.test', 'push-border', '{sms,email,push}')`;
+      // The delivery mode is configuration that must match each provider (channel_settings;
+      // copied onto the alert at creation). The migration defaults every channel to keyed.
+      for (const ch of CHANNELS) {
+        await owner`update channel_settings set mode = ${MODES[ch]}::delivery_mode where channel = ${ch}::channel`;
+      }
     });
 
     // Independent selection: the posted GeoJSON straight into ST_Covers, not the stored alert.
@@ -280,6 +285,15 @@ export default defineScenario({
     if (!createdBody.success) return;
     const alertId = createdBody.data.alertId;
     const sse = followProgress(`${apiBase}/alerts/${alertId}/progress/stream`);
+    const frozenModes = await owner<{ channel: Channel; mode: ProviderMode }[]>`
+      select channel::text as channel, mode::text as mode from alert_channels
+       where alert_id = ${alertId} order by channel`;
+    ctx.assert(
+      "the alert froze each channel's mode as the provider runs it (sms, push keyed; email unkeyed)",
+      frozenModes.length === CHANNELS.length &&
+        frozenModes.every((m) => MODES[m.channel] === m.mode),
+      frozenModes,
+    );
 
     // Settled: fan-out done, every expected delivery exists and none is queued or sending, every
     // provider has emitted all its receipts, and each emitted copy is in receipts_log.

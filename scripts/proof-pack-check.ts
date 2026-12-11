@@ -26,6 +26,7 @@ export const REQUIRED_ARTIFACTS: Record<string, (string | RegExp)[]> = {
   "fake-provider": ["sink-posts.json", /^ledger-.+\.json$/],
   "ui-send": ["counts.json", "trace.zip", "ui-send.webm"],
   "bench-local": ["bench-result.json"],
+  "api-entry": ["api.log"],
 };
 
 export const REQUIRED_REPORTS = ["unit.junit.xml", "integration.junit.xml", "quint.txt"];

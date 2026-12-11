@@ -2,6 +2,28 @@
 
 # PostgreSQL 18 on RDS. The master password is generated and kept by RDS in Secrets Manager
 # (manage_master_user_password); Terraform never sees it. PostGIS is created by the migration.
+# That owner login is for the migration and the benchmark seed only. The runtime services log in
+# as `af_app`, whose password comes from random_password and a second secret; the migration sets
+# it (AF_APP_PASSWORD).
+
+resource "random_password" "db_app" {
+  length  = 32
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "db_app" {
+  name_prefix             = "alert-fanout/db-app-"
+  description             = "PostgreSQL af_app login for the alert-fanout runtime services"
+  recovery_window_in_days = 0 # delete at once on destroy, so a rerun is not blocked
+}
+
+resource "aws_secretsmanager_secret_version" "db_app" {
+  secret_id = aws_secretsmanager_secret.db_app.id
+  secret_string = jsonencode({
+    username = "af_app"
+    password = random_password.db_app.result
+  })
+}
 
 resource "aws_db_subnet_group" "postgres" {
   name_prefix = "alert-fanout-"

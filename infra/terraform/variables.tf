@@ -48,6 +48,12 @@ variable "container_port" {
   default     = 3000
 }
 
+variable "owner_roles" {
+  description = "Roles that log in to PostgreSQL as the owner (migration, benchmark seed). Every other role except the fake providers logs in as af_app."
+  type        = list(string)
+  default     = ["migrate", "bench"]
+}
+
 variable "services" {
   description = "One ECS service per role, all from the same image. command overrides the image command."
   type = map(object({

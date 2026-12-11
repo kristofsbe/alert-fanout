@@ -43,6 +43,8 @@ const TRANSIENT_NAMES = new Set([
   "ConnectionTimeoutError",
   "ClientOfflineError",
   "SocketTimeoutError",
+  "DisconnectsClientError",
+  "ReconnectStrategyError",
   "TimeoutError",
 ]);
 
@@ -63,6 +65,9 @@ function classifyAt(e: unknown, depth: number): FailureClass {
     if (/^08[0-9A-Z]{3}$/.test(code) || PG_SQLSTATES.has(code)) return "transient";
   }
   if (typeof name === "string" && TRANSIENT_NAMES.has(name)) return "transient";
+  // node-redis error subclasses inherit Error.prototype.name ("Error") without overriding `.name`.
+  const ctorName = (e as { constructor?: { name?: unknown } }).constructor?.name;
+  if (typeof ctorName === "string" && TRANSIENT_NAMES.has(ctorName)) return "transient";
   return cause === undefined ? "permanent" : classifyAt(cause, depth + 1);
 }
 

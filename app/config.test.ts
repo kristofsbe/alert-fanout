@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test, vi } from "vite-plus/test";
 import {
   amqpUrl,
   ConfigError,
@@ -8,7 +8,7 @@ import {
   workerChannel,
   Failpoint,
 } from "./config.ts";
-import { createLimiter } from "./runtime.ts";
+import { createLimiter, failpoint } from "./runtime.ts";
 
 describe("config", () => {
   test("PG* variables (ECS names) build the database URL, credentials encoded", () => {
@@ -74,6 +74,28 @@ describe("config", () => {
       FAILPOINT_AT: 1,
     });
     expect(() => parseEnv(Failpoint, { FAILPOINT: "before_lunch" })).toThrow(ConfigError);
+  });
+});
+
+describe("failpoint", () => {
+  test("SIGKILLs this process on the FAILPOINT_AT-th hit of its own name only", () => {
+    const kills: [number, string | number | undefined][] = [];
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      kills.push([pid, signal]);
+      return true;
+    });
+    try {
+      const config = { FAILPOINT: "after_provider_accept" as const, FAILPOINT_AT: 3 };
+      const hit = failpoint("after_provider_accept", config, () => {});
+      const other = failpoint("after_broker_confirm", config, () => {});
+      for (let i = 0; i < 5; i++) {
+        hit();
+        other();
+      }
+      expect(kills).toEqual([[process.pid, "SIGKILL"]]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

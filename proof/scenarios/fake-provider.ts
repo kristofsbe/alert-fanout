@@ -42,6 +42,8 @@ type Seen = {
   key: string;
   status: number | "timeout";
   providerMessageId?: string;
+  /** The 2xx body's `replayed` flag. */
+  replayed?: boolean;
   /** Set when the body parses as SendMessageError. */
   error?: SendMessageError;
   /** The body parsed as neither SendMessageAccepted nor SendMessageError. */
@@ -161,7 +163,12 @@ async function sendOne(base: string, p: Planned): Promise<Seen> {
     }
     const ok = SendMessageAccepted.safeParse(body);
     if (res.ok && ok.success) {
-      return { key: p.key, status: res.status, providerMessageId: ok.data.providerMessageId };
+      return {
+        key: p.key,
+        status: res.status,
+        providerMessageId: ok.data.providerMessageId,
+        replayed: ok.data.replayed,
+      };
     }
     const err = SendMessageError.safeParse(body);
     return err.success
@@ -286,11 +293,13 @@ async function runMode(
   const accepting = attempts.filter((a) => ACCEPTING.has(a.result));
   const ids = new Set(acceptances.map((a) => a.providerMessageId));
   ctx.assert(
-    `${tag} acceptances = accepting attempts; every 2xx names a ledger acceptance`,
+    `${tag} acceptances = accepting attempts; every 2xx names a ledger acceptance, replayed only on 200; each acceptance keeps the request's key and clientReference`,
     acceptances.length > 0 &&
       acceptances.length === accepting.length &&
       accepting.every((a) => a.providerMessageId !== null && ids.has(a.providerMessageId)) &&
-      seen.every((s) => s.providerMessageId === undefined || ids.has(s.providerMessageId)),
+      seen.every((s) => s.providerMessageId === undefined || ids.has(s.providerMessageId)) &&
+      seen.every((s) => s.replayed === undefined || s.replayed === (s.status === 200)) &&
+      acceptances.every((a) => a.clientReference === a.idempotencyKey),
     { acceptances: acceptances.length, accepting: accepting.length },
   );
 
@@ -304,13 +313,29 @@ async function runMode(
       set.add(s.providerMessageId);
       pmidsPerKey.set(s.key, set);
     }
+    // A replay or a conflict needs an acceptance of its key by an earlier attempt; a replay
+    // names that acceptance.
+    const firstAccept = new Map<string, { seq: number; pmid: string | null }>();
+    for (const a of accepting) {
+      if (!firstAccept.has(a.idempotencyKey ?? "")) {
+        firstAccept.set(a.idempotencyKey ?? "", { seq: a.seq, pmid: a.providerMessageId });
+      }
+    }
+    const unexplained = attempts.filter((a) => {
+      if (a.result !== "replayed" && a.result !== "key_conflict") return false;
+      const f = firstAccept.get(a.idempotencyKey ?? "");
+      if (f === undefined || f.seq >= a.seq) return true;
+      return a.result === "replayed" && a.providerMessageId !== f.pmid;
+    });
     ctx.assert(
-      "[keyed] at most one acceptance per key, and every 2xx for a key names that acceptance",
+      "[keyed] at most one acceptance per key, every 2xx for a key names that acceptance, every replay and 409 follows an acceptance of its key",
       [...perKey.values()].every((n) => n <= 1) &&
-        [...pmidsPerKey.values()].every((s) => s.size === 1),
+        [...pmidsPerKey.values()].every((s) => s.size === 1) &&
+        unexplained.length === 0,
       {
         keysWithAcceptance: perKey.size,
         repeatedKeys: [...sendsPerKey.values()].filter((n) => n > 1).length,
+        unexplained: unexplained.slice(0, 5),
       },
     );
   } else {
@@ -318,7 +343,10 @@ async function runMode(
     const dupKeys = [...perKey.values()].filter((n) => n >= 2).length;
     ctx.assert(
       "[unkeyed] repeats are not deduplicated: acceptances per key = accepting attempts per key",
-      sameCounts(perKey, accPerKey) && dupKeys > 0 && !byResult.has("replayed"),
+      sameCounts(perKey, accPerKey) &&
+        dupKeys > 0 &&
+        !byResult.has("replayed") &&
+        !byResult.has("key_conflict"),
       { keysWithTwoOrMore: dupKeys },
     );
   }
@@ -354,17 +382,29 @@ async function runMode(
     ok.flatMap((p) => (p.receipt.success ? [p.receipt.data.receiptId] : [])),
   );
   const emitted = flushed.acceptances.flatMap((a) => a.receiptsEmitted);
+  // The sink answered 204 exactly once per emitted copy: nothing posted that the ledger does not
+  // count, nothing counted that the sink did not take.
+  const takenPerId = countBy(ok, (p) => (p.receipt.success ? p.receipt.data.receiptId : ""));
   ctx.assert(
-    `${tag} every receipt body parses as Receipt; receipt ids received by the sink ⊇ emitted`,
-    parsed.every((p) => p.receipt.success) && emitted.every((id) => received.has(id)),
+    `${tag} every receipt body parses as Receipt; the sink's 2xx answers per receipt id = the ledger's receiptsEmitted`,
+    parsed.every((p) => p.receipt.success) &&
+      emitted.length > 0 &&
+      sameCounts(
+        takenPerId,
+        countBy(emitted, (id) => id),
+      ),
     { posts: posts.length, emitted: emitted.length, receivedDistinct: received.size },
   );
 
   const byPmid = new Map(flushed.acceptances.map((a) => [a.providerMessageId, a]));
   const receipts = ok.flatMap((p) => (p.receipt.success ? [p.receipt.data] : []));
-  const wrong = receipts.filter((r) => {
+  // Every post, refused ones included, must be about a ledger acceptance and agree with it.
+  const allPosted = parsed.flatMap((p) => (p.receipt.success ? [p.receipt.data] : []));
+  const wrong = allPosted.filter((r) => {
     const a = byPmid.get(r.providerMessageId);
-    if (a === undefined || a.clientReference !== r.clientReference) return true;
+    if (a === undefined || a.clientReference !== r.clientReference || a.channel !== r.channel) {
+      return true;
+    }
     return r.sequence === 2 ? r.status !== a.terminalStatus : r.status !== "sent";
   });
   const completeness = flushed.acceptances.every((a) => {
@@ -401,6 +441,57 @@ async function runMode(
       refused: refused.length,
       duplicated: [...deliveredCount.values()].filter((n) => n >= 2).length,
       reordered: reordered.length,
+    },
+  );
+
+  // Reset drops pending receipts: none of them reaches the sink after it.
+  await client.v1._control.$post({
+    json: {
+      receiptsPaused: true,
+      chaos: {
+        failBeforeAccept: 0,
+        failAfterAccept: 0,
+        hangAfterAccept: 0,
+        noReceipt: 0,
+        duplicateReceipt: 0,
+      },
+    },
+  });
+  const extra = Array.from({ length: 5 }, (_, i) => deliveryKey(100 + i, mode));
+  const extraSeen = await Promise.all(
+    extra.map((k) =>
+      sendOne(base, {
+        key: k,
+        headerKey: k,
+        body: {
+          channel: "sms",
+          to: "+32000000000",
+          title: "Test alert",
+          body: "Synthetic test message.",
+          clientReference: k,
+        },
+      }),
+    ),
+  );
+  const beforeReset = Ledger.parse(await (await client.v1.ledger.$get()).json());
+  const postsBefore = sink.posts.filter((p) => p.path === sinkPath).length;
+  await client.v1._control.$post({ json: { reset: true, receiptsPaused: false } });
+  await new Promise((r) => setTimeout(r, 300));
+  const afterReset = Ledger.parse(await (await client.v1.ledger.$get()).json());
+  const postsAfter = sink.posts.filter((p) => p.path === sinkPath).length;
+  ctx.assert(
+    `${tag} reset clears the ledger and drops pending receipts: none is posted after it`,
+    extraSeen.every((s) => s.status === 202) &&
+      beforeReset.pendingReceipts === 2 * extra.length &&
+      afterReset.attempts.length === 0 &&
+      afterReset.acceptances.length === 0 &&
+      afterReset.pendingReceipts === 0 &&
+      postsAfter === postsBefore,
+    {
+      statuses: extraSeen.map((s) => s.status),
+      pendingBefore: beforeReset.pendingReceipts,
+      pendingAfter: afterReset.pendingReceipts,
+      postedAfterReset: postsAfter - postsBefore,
     },
   );
 

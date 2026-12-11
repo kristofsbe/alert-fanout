@@ -429,3 +429,199 @@ describe("ledger, control, health", () => {
     expect(after.filter((id) => before.includes(id))).toEqual([]);
   });
 });
+
+// Adversarial cases from review: every response is checked against the ledger by its body,
+// not only by its status.
+describe("adversarial", () => {
+  type Checked = { status: number; providerMessageId?: string; attemptSeq?: number };
+
+  /** Asserts one response's status/body pair against the ledger and returns what it named. */
+  async function check(res: Response, l: Ledger): Promise<Checked> {
+    const body: unknown = await res.json();
+    const bySeq = new Map(l.attempts.map((a) => [a.seq, a]));
+    const ids = new Set(l.acceptances.map((a) => a.providerMessageId));
+    if (res.status === 200 || res.status === 202) {
+      const ok = SendMessageAccepted.parse(body);
+      expect(ok.replayed).toBe(res.status === 200);
+      expect(ids.has(ok.providerMessageId)).toBe(true);
+      return { status: res.status, providerMessageId: ok.providerMessageId };
+    }
+    const err = SendMessageError.parse(body);
+    const a = bySeq.get(err.attemptSeq);
+    const expected: Record<number, [string, string]> = {
+      400: ["invalid_request", "invalid"],
+      409: ["key_conflict", "key_conflict"],
+      429: ["rate_limited", "rate_limited"],
+      503: ["unavailable", "failed_before_accept"],
+      500: ["internal", "accepted_then_failed"],
+    };
+    const [error, result] = expected[res.status] ?? ["?", "?"];
+    expect(err.error).toBe(error);
+    expect(a?.result).toBe(result);
+    if (res.status === 500) expect(ids.has(a?.providerMessageId ?? "")).toBe(true);
+    else expect(a?.providerMessageId).toBeNull();
+    return { status: res.status, attemptSeq: err.attemptSeq };
+  }
+
+  test("keyed: 60 concurrent sends of one key under every failure -> one acceptance, every 2xx names it", async () => {
+    let resolveHang = () => {};
+    const hung = new Promise<void>((r) => (resolveHang = r));
+    const p = provider({
+      seed: 3,
+      chaos: {
+        failBeforeAccept: 0.3,
+        failAfterAccept: 0.3,
+        hangAfterAccept: 0.3,
+        hangMs: 60_000,
+        latencyMs: { min: 0, max: 3 },
+        ratePerSecond: 1,
+        burst: 50,
+      },
+      // Hung responses are held until every other request has answered.
+      sleep: (ms) => (ms >= 60_000 ? hung : new Promise<void>((r) => setTimeout(r, ms))),
+    });
+    const k = key(50);
+    const pending = Array.from({ length: 60 }, () => send(p.app, k));
+    await new Promise((r) => setTimeout(r, 30));
+    resolveHang();
+    const responses = await Promise.all(pending);
+    const l = await ledgerOf(p);
+    const seen = [];
+    for (const r of responses) seen.push(await check(r, l));
+    expect(l.attempts).toHaveLength(60);
+    expect(l.acceptances).toHaveLength(1);
+    const statuses = new Set(seen.map((s) => s.status));
+    for (const s of [200, 429, 503]) expect(statuses.has(s)).toBe(true);
+    expect(statuses.has(409)).toBe(false);
+    const named = new Set(seen.flatMap((s) => s.providerMessageId ?? []));
+    expect([...named]).toEqual([l.acceptances[0]?.providerMessageId]);
+    expect(new Set(seen.flatMap((s) => s.attemptSeq ?? [])).size).toBe(
+      seen.filter((s) => s.attemptSeq !== undefined).length,
+    );
+  });
+
+  test("keyed: concurrent sends of one key with two payloads -> one acceptance, the other payload only gets 409", async () => {
+    const p = provider({
+      chaos: { latencyMs: { min: 0, max: 3 } },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    });
+    const k = key(51);
+    const bodies = Array.from({ length: 30 }, (_, i) => message(k, "sms", i % 2 ? "B." : "A."));
+    const responses = await Promise.all(bodies.map((b) => send(p.app, k, b)));
+    const l = await ledgerOf(p);
+    expect(l.acceptances).toHaveLength(1);
+    const seen = [];
+    for (const r of responses) seen.push(await check(r, l));
+    const okBodies = new Set(seen.flatMap((s, i) => (s.status < 300 ? [bodies[i]?.body] : [])));
+    const conflictBodies = new Set(
+      seen.flatMap((s, i) => (s.status === 409 ? [bodies[i]?.body] : [])),
+    );
+    expect(okBodies.size).toBe(1);
+    expect(conflictBodies.size).toBe(1);
+    expect([...okBodies][0]).not.toBe([...conflictBodies][0]);
+    expect(seen.filter((s) => s.status === 409)).toHaveLength(15);
+  });
+
+  test("unkeyed: n concurrent sends of one key are n acceptances, never a replay", async () => {
+    const p = provider({
+      mode: "unkeyed",
+      chaos: { latencyMs: { min: 0, max: 3 } },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    });
+    const k = key(52);
+    const responses = await Promise.all(Array.from({ length: 20 }, () => send(p.app, k)));
+    const l = await ledgerOf(p);
+    const seen = [];
+    for (const r of responses) seen.push(await check(r, l));
+    expect(seen.every((s) => s.status === 202)).toBe(true);
+    expect(new Set(seen.map((s) => s.providerMessageId)).size).toBe(20);
+    expect(l.acceptances).toHaveLength(20);
+  });
+
+  const k53 = key(53);
+  const hostile: [string, { body: unknown; headers?: Record<string, string> }][] = [
+    [
+      "uppercase 64-hex Idempotency-Key",
+      { body: message(k53), headers: { "idempotency-key": k53.toUpperCase() } },
+    ],
+    [
+      "63-hex Idempotency-Key",
+      { body: message(k53), headers: { "idempotency-key": k53.slice(1) } },
+    ],
+    [
+      "two keys in one header",
+      { body: message(k53), headers: { "idempotency-key": `${k53}, ${k53}` } },
+    ],
+    ["1 MB message body", { body: { ...message(k53), body: "x".repeat(1_000_000) } }],
+    ["1 MB `to`", { body: { ...message(k53), to: "x".repeat(1_000_000) } }],
+    ["JSON array", { body: [message(k53)] }],
+    ["JSON null", { body: "null" }],
+    ["JSON string", { body: '"hello"' }],
+    ["empty body", { body: "" }],
+    ["channel missing", { body: { ...message(k53), channel: undefined } }],
+    ["__proto__ field", { body: `{"__proto__":{"x":1},${JSON.stringify(message(k53)).slice(1)}` }],
+  ];
+  for (const [name, { body, headers }] of hostile) {
+    test(`400 invalid_request with attemptSeq, nothing accepted: ${name}`, async () => {
+      const p = provider();
+      const res = await send(p.app, k53, body, headers);
+      const l = await ledgerOf(p);
+      expect(await check(res, l)).toEqual({ status: 400, attemptSeq: 1 });
+      expect(results(l)).toEqual(["invalid"]);
+      expect(l.acceptances).toEqual([]);
+    });
+  }
+
+  test("a JSON content type with parameters is still JSON", async () => {
+    const p = provider();
+    const res = await send(p.app, k53, message(k53), {
+      "content-type": "application/json; charset=utf-8",
+    });
+    expect(res.status).toBe(202);
+  });
+
+  test("clientReference other than the key (contract silent): accepted, and the ledger keeps both", async () => {
+    const p = provider();
+    const k = key(54);
+    const other = key(55);
+    const res = await send(p.app, k, { ...message(k), clientReference: other });
+    expect(res.status).toBe(202);
+    const l = await ledgerOf(p);
+    expect(l.acceptances[0]).toMatchObject({ idempotencyKey: k, clientReference: other });
+    expect(l.attempts[0]).toMatchObject({ idempotencyKey: k, clientReference: other });
+    expect(p.ledger.plannedReceipts().every((r) => r.receipt.clientReference === other)).toBe(true);
+    // Keyed: the same key with the matching clientReference is another payload.
+    expect((await send(p.app, k)).status).toBe(409);
+  });
+
+  test("a payload that is equal after parsing is a replay, whatever its JSON formatting", async () => {
+    const p = provider();
+    const k = key(56);
+    const m = message(k);
+    expect((await send(p.app, k, m)).status).toBe(202);
+    const reordered = JSON.stringify({
+      clientReference: m.clientReference,
+      body: m.body,
+      title: m.title,
+      to: m.to,
+      channel: m.channel,
+    });
+    expect((await send(p.app, k, ` ${reordered} `)).status).toBe(200);
+  });
+
+  test("control errors never parse as SendMessageError and never add an attempt", async () => {
+    const p = provider();
+    for (const body of [
+      "{",
+      "[]",
+      "null",
+      JSON.stringify({ seed: 1.5 }),
+      JSON.stringify({ receiptUrl: "nope" }),
+    ]) {
+      const res = await control(p, body);
+      expect(res.status).toBe(400);
+      expect(SendMessageError.safeParse(await res.json()).success).toBe(false);
+    }
+    expect((await ledgerOf(p)).attempts).toEqual([]);
+  });
+});

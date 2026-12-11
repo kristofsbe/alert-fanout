@@ -54,13 +54,13 @@ export async function redrive(
       try {
         await publisher.publishConfirmed({ routingKey: ROUTING_KEYS[queue] }, body);
       } catch (e) {
-        await ch.basicNack({ deliveryTag: msg.deliveryTag, requeue: true });
+        ch.basicNack({ deliveryTag: msg.deliveryTag, requeue: true });
         throw e;
       }
-      await ch.basicAck({ deliveryTag: msg.deliveryTag });
+      ch.basicAck({ deliveryTag: msg.deliveryTag });
       moved += 1;
     }
-    for (const deliveryTag of kept) await ch.basicNack({ deliveryTag, requeue: true });
+    for (const deliveryTag of kept) ch.basicNack({ deliveryTag, requeue: true });
     return { queue, moved, kept: kept.length };
   } finally {
     // Closing the channel also returns anything still un-acked to the DLQ.

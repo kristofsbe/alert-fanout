@@ -310,6 +310,11 @@ export class FakeLedger {
     if (p !== undefined) p.inFlight = false;
   }
 
+  /** False once the copy was emitted or cleared by a reset. */
+  isPending(copyId: string): boolean {
+    return this.#pending.has(copyId);
+  }
+
   /** Tries made so far for a pending copy (0 if none or not pending). */
   receiptTries(copyId: string): number {
     return this.#pending.get(copyId)?.tries ?? 0;

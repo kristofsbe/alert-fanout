@@ -138,6 +138,47 @@ describe("receipt emitter", () => {
     expect(s.ledger.snapshot().acceptances).toEqual([]);
   });
 
+  test("a reset during a pass posts none of the cleared copies after it", async () => {
+    let resets = 1;
+    const s = setup({}, () => {
+      if (resets-- > 0) s.ledger.control({ reset: true });
+      return true;
+    });
+    s.sendN(3); // 6 copies due now, taken in one pass
+    await s.emitter.tick();
+    // Only the copy whose post triggered the reset reached the receiver.
+    expect(s.received).toHaveLength(1);
+    expect(s.emitter.pendingReceipts).toBe(0);
+    // A new acceptance after the reset still gets its receipts.
+    s.sendN(1);
+    await s.emitter.tick();
+    expect(s.received).toHaveLength(3);
+    const [a] = s.ledger.snapshot().acceptances;
+    expect(a?.receiptsEmitted).toEqual(s.received.slice(1).map((r) => r.receiptId));
+  });
+
+  test("pendingReceipts reaches 0 only once every copy, duplicates included, got a 2xx", async () => {
+    let calls = 0;
+    const s = setup({ duplicateReceipt: 1, reorderReceipts: 0.5 }, () => ++calls % 3 !== 0);
+    s.sendN(4); // 4 messages x (sent, terminal) x 2 copies
+    const planned = s.ledger.plannedReceipts();
+    expect(planned).toHaveLength(16);
+    let acked = 0;
+    for (let i = 0; i < 50 && s.emitter.pendingReceipts > 0; i++) {
+      const { delivered } = await s.emitter.tick();
+      acked += delivered;
+      expect(s.emitter.pendingReceipts).toBe(planned.length - acked);
+      s.c.advance(1_000);
+    }
+    expect(s.emitter.pendingReceipts).toBe(0);
+    expect(acked).toBe(16);
+    // A duplicate copy keeps its receiptId: 8 distinct ids, each emitted exactly twice.
+    const emitted = s.ledger.snapshot().acceptances.flatMap((a) => a.receiptsEmitted);
+    expect(emitted).toHaveLength(16);
+    expect(new Set(emitted).size).toBe(8);
+    expect(new Set(s.received.map((r) => r.receiptId))).toEqual(new Set(emitted));
+  });
+
   test("under receipt chaos every terminal receipt received carries the ledger's terminalStatus", async () => {
     let n = 0;
     const s = setup(

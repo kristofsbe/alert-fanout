@@ -77,6 +77,8 @@ export function createReceiptEmitter(deps: ReceiptEmitterDeps): ReceiptEmitter {
         for (const rest of due.slice(i)) ledger.releaseReceipt(rest.copyId);
         break;
       }
+      // Cleared by a reset since this pass took it: never post it.
+      if (!ledger.isPending(copy.copyId)) continue;
       let ok: boolean;
       try {
         ok = await post(url, copy.receipt);

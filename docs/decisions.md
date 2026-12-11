@@ -90,6 +90,7 @@ Parked:
 - README link to the corrections ledger: part of the README checklist at the end of the lane.
 
 ## D8 · Fake provider: choices the contract leaves open (2026-12-11)
+
 - Order per request: validate, quota, random draws, `failBeforeAccept`, keyed lookup. Replays and conflicts use quota and can also get a 503.
 - The ledger decides everything when the request arrives; latency and hangs only delay the response. The acceptance exists before the 202 is sent.
 - One seeded generator with fixed draw counts per request kind (documented in `app/fake-provider/ledger.ts`), so changing one rate never shifts later draws.

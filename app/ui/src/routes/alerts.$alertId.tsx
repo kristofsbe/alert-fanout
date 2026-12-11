@@ -1,4 +1,3 @@
-// draft: needs Gemini pass
 // Alert page: live per-channel counters from the SSE stream, and who could not be reached.
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
@@ -38,7 +37,7 @@ function AlertPage() {
         if (!closed && res.status !== 200) setStreamError((await problemOf(res)).error);
       })
       .catch((e: unknown) => {
-        if (!closed) setStreamError(`The API could not be reached: ${String(e)}`);
+        if (!closed) setStreamError(`Could not reach the API: ${String(e)}`);
       });
     const es = new EventSource(
       client.alerts[":id"].progress.stream.$url({ param: { id: alertId } }),
@@ -73,7 +72,7 @@ function AlertPage() {
     <div className="alert-page">
       <h1>Alert progress</h1>
       <p className="alert-id">
-        Alert <code>{alertId}</code>
+        Alert ID: <code>{alertId}</code>
       </p>
       {streamError && (
         <p className="problem" role="alert">
@@ -108,7 +107,7 @@ function Counters({ progress }: { progress: AlertProgress }) {
   ];
   return (
     <section aria-labelledby={captionId}>
-      <h2 id={captionId}>Deliveries per channel</h2>
+      <h2 id={captionId}>Delivery progress by channel</h2>
       <ul className="bars">
         {rows.map((r) => {
           const labelId = `${captionId}-${r.id}`;
@@ -131,8 +130,9 @@ function Counters({ progress }: { progress: AlertProgress }) {
       <div className="table-wrap">
         <table className="counters">
           <caption>
-            Attempt states, then outcomes reported by the providers' delivery receipts. Unknown: the
-            provider may have accepted the message; only a receipt resolves it.
+            Attempt states (left) and provider receipt outcomes (right). &ldquo;Unknown&rdquo; means
+            the provider may have accepted the message without confirming it; only a delivery
+            receipt resolves it.
           </caption>
           <thead>
             <tr>
@@ -197,7 +197,7 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
         if (res.status === 200) done({ page: UnreachablePage.parse(await res.json()) });
         else done({ error: (await problemOf(res)).error });
       })
-      .catch((e: unknown) => done({ error: `The API could not be reached: ${String(e)}` }));
+      .catch((e: unknown) => done({ error: `Could not reach the API: ${String(e)}` }));
     return () => {
       current = false;
     };
@@ -216,9 +216,9 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
       data-cursor={after}
       data-loaded-for={result?.for}
     >
-      <h2 id={headingId}>Could not be reached</h2>
+      <h2 id={headingId}>Unreachable deliveries</h2>
       <p className="hint">
-        Deliveries whose last attempt failed or stayed unknown, {PAGE_SIZE} per page.
+        Deliveries that failed or remain unknown after the final attempt ({PAGE_SIZE} per page).
       </p>
       {error && (
         <p className="problem" role="alert">
@@ -248,17 +248,17 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
         </button>
       </div>
       {page && page.items.length === 0 && cursors.length === 1 ? (
-        <p className="empty">Nobody so far.</p>
+        <p className="empty">No unreachable deliveries so far.</p>
       ) : (
         <div className="table-wrap">
           <table className="unreachable">
             <thead>
               <tr>
-                <th scope="col">Delivery</th>
-                <th scope="col">Resident</th>
+                <th scope="col">Delivery ID</th>
+                <th scope="col">Resident ID</th>
                 <th scope="col">Address</th>
                 <th scope="col">Channel</th>
-                <th scope="col">Attempt</th>
+                <th scope="col">Status</th>
                 <th scope="col">Attempts</th>
                 <th scope="col">Receipt</th>
               </tr>

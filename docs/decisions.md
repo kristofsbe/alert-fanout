@@ -124,3 +124,7 @@ Parked:
 - The browser calls `/api` on its own origin and the UI server forwards it, so the API needs no CORS.
 - The area sent to the API is the exact union of the drawn parcels (shared edges dropped), because the database refuses an invalid MultiPolygon.
 - Not added: `@vitejs/plugin-react` (hot reload in development only); `vp run ui:dev` is a build plus preview.
+
+## Review round · end of lane (Sol, 2026-12-11)
+
+- Release: the build job runs with `contents: read` and refuses a tag whose commit is not on `main`; only the publish job gets `contents: write`. A tag ruleset blocks updating or deleting `v*` tags.

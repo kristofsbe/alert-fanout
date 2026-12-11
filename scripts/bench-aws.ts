@@ -59,6 +59,10 @@ export type RunStep = {
   expect?: string;
   /** Leftover check: stdout must be an empty JSON list (or empty). */
   expectEmpty?: boolean;
+  /** Also write the captured value to this file (kept if a later step fails). */
+  saveTo?: string;
+  /** Repeat until trimmed stdout equals `until`; fail after `deadlineS`. */
+  poll?: { until: string; intervalS: number; deadlineS: number };
 };
 
 /** A command, a file to write, or the driver's result to pull out of its log. */
@@ -159,6 +163,8 @@ export function tfvars(c: BenchAwsConfig): Record<string, unknown> {
 }
 
 const rel = (p: string) => relative(ROOT, p);
+const BENCH_TIMEOUT_S = 5400;
+const BENCH_RECEIPT_WAIT_S = 30;
 
 export function buildPlan(sub: Subcommand, c: BenchAwsConfig): Step[] {
   const state = join(STATE_DIR, "terraform.tfstate");
@@ -207,11 +213,16 @@ export function buildPlan(sub: Subcommand, c: BenchAwsConfig): Step[] {
     ["output", `-state=${state}`, "-json", "task_subnet_ids"],
     { capture: "task_subnet_ids_json" },
   );
-  /** A one-off task from a task definition, then wait for it and check its exit code. */
+  /**
+   * A one-off task from a task definition, then wait for it and check its exit code. The ARN is
+   * kept in .tools/terraform-bench/out/<family>-task-arn.txt. The wait polls describe-tasks to
+   * `deadlineS`: the CLI waiter `tasks-stopped` gives up after 10 minutes.
+   */
   const oneOff = (
     family: string,
     env: Record<string, string>,
     captureAs: string,
+    deadlineS: number,
   ): [RunStep, RunStep, RunStep] => [
     {
       kind: "run",
@@ -249,6 +260,7 @@ export function buildPlan(sub: Subcommand, c: BenchAwsConfig): Step[] {
         "text",
       ],
       capture: captureAs,
+      saveTo: join(STATE_DIR, "out", `${family}-task-arn.txt`),
     },
     {
       kind: "run",
@@ -256,14 +268,18 @@ export function buildPlan(sub: Subcommand, c: BenchAwsConfig): Step[] {
       argv: [
         "aws",
         "ecs",
-        "wait",
-        "tasks-stopped",
+        "describe-tasks",
         ...region,
         "--cluster",
         "{ecs_cluster_name}",
         "--tasks",
         `{${captureAs}}`,
+        "--query",
+        "tasks[0].lastStatus",
+        "--output",
+        "text",
       ],
+      poll: { until: "STOPPED", intervalS: 15, deadlineS },
     },
     {
       kind: "run",
@@ -337,7 +353,7 @@ export function buildPlan(sub: Subcommand, c: BenchAwsConfig): Step[] {
         output("ecs_cluster_name"),
         output("task_security_group_id"),
         subnetsCsv,
-        ...oneOff("migrate", { CHANNEL_MODES }, "migrate_task_arn"),
+        ...oneOff("migrate", { CHANNEL_MODES }, "migrate_task_arn", 900),
         // The waiter takes at most 10 services per call.
         ...[services.slice(0, 10), services.slice(10)]
           .filter((group) => group.length > 0)
@@ -379,12 +395,14 @@ export function buildPlan(sub: Subcommand, c: BenchAwsConfig): Step[] {
           BENCH_API_URL: INTERNAL("api"),
           BENCH_QUOTAS: quotas,
           BENCH_RESIDENTS: String(c.residents),
-          BENCH_TIMEOUT_S: "5400",
-          BENCH_RECEIPT_WAIT_S: "30",
+          BENCH_TIMEOUT_S: String(BENCH_TIMEOUT_S),
+          BENCH_RECEIPT_WAIT_S: String(BENCH_RECEIPT_WAIT_S),
           BENCH_LABEL: `AWS ${c.region}, ${c.residents} residents`,
           BENCH_ENVIRONMENT: JSON.stringify(environment),
         },
         "bench_task_arn",
+        // Task start, image pull and seeding on top of the driver's own limits.
+        BENCH_TIMEOUT_S + BENCH_RECEIPT_WAIT_S + 900,
       );
       return [
         output("ecs_cluster_name"),
@@ -579,13 +597,15 @@ export function renderPlan(steps: Step[]): string {
         .join(" ");
       const cmd = s.argv.map((a) => show(fill(a, {}, true))).join(" ");
       const stdin = s.stdinFrom ? ` < <${s.stdinFrom}>` : "";
-      const check =
-        s.expect !== undefined
+      const check = s.poll
+        ? `   # poll every ${s.poll.intervalS} s until ${s.poll.until}, at most ${s.poll.deadlineS} s`
+        : s.expect !== undefined
           ? `   # expect: ${s.expect}`
           : s.expectEmpty
             ? "   # expect: empty"
             : "";
-      out.push(`${env ? `${env} ` : ""}${cmd}${stdin}${check}`);
+      const save = s.saveTo ? `   # saved to ${rel(s.saveTo)}` : "";
+      out.push(`${env ? `${env} ` : ""}${cmd}${stdin}${check}${save}`);
     }
   }
   return `${out.join("\n")}\n`;
@@ -653,6 +673,43 @@ export function extractResult(logJson: string): { json: string; markdown: string
   throw new Error('bench-aws: no "bench result" line in the driver\'s log (see the log stream)');
 }
 
+/**
+ * Calls `read` every `intervalS` until it returns `until`; throws at `deadlineS` or after three
+ * failed reads in a row. Returns the number of reads.
+ */
+export async function pollUntil(
+  read: () => { ok: boolean; out: string },
+  o: {
+    until: string;
+    intervalS: number;
+    deadlineS: number;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+  },
+): Promise<number> {
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const end = now() + o.deadlineS * 1000;
+  let reads = 0;
+  let failures = 0;
+  let last = "";
+  for (;;) {
+    const r = read();
+    reads++;
+    if (r.ok) {
+      failures = 0;
+      last = r.out;
+      if (r.out === o.until) return reads;
+    } else if (++failures >= 3) {
+      throw new Error(`3 failed reads in a row (last value: ${last || "none"})`);
+    }
+    if (now() >= end) {
+      throw new Error(`not ${o.until} after ${o.deadlineS} s (last: ${last || "none"})`);
+    }
+    await sleep(o.intervalS * 1000);
+  }
+}
+
 async function execute(steps: Step[]): Promise<void> {
   const captured: Record<string, string> = {};
   const leftovers: string[] = [];
@@ -675,6 +732,23 @@ async function execute(steps: Step[]): Promise<void> {
     const [cmd, ...args] = s.argv.map((a) => fill(a, captured, false));
     const bin = cmd === "terraform" ? await toolPath("terraform") : (cmd ?? "");
     mkdirSync(join(STATE_DIR, "data"), { recursive: true });
+    if (s.poll) {
+      const reads = await pollUntil(() => {
+        const p = spawnSync(bin, args, {
+          cwd: ROOT,
+          env: { ...process.env, ...s.env },
+          stdio: ["ignore", "pipe", "inherit"],
+          encoding: "utf8",
+        });
+        return { ok: p.status === 0, out: (p.stdout ?? "").trim() };
+      }, s.poll).catch((err: unknown) => {
+        throw new Error(
+          `bench-aws: "${s.label}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+      console.log(`bench-aws: ${s.poll.until} after ${reads} reads`);
+      continue;
+    }
     const r = spawnSync(bin, args, {
       cwd: ROOT,
       env: { ...process.env, ...s.env },
@@ -690,6 +764,11 @@ async function execute(steps: Step[]): Promise<void> {
     if (r.status !== 0) throw new Error(`bench-aws: "${s.label}" failed (exit ${r.status})`);
     const stdout = (r.stdout ?? "").trim();
     if (s.capture) captured[s.capture] = stdout;
+    if (s.saveTo) {
+      mkdirSync(dirname(s.saveTo), { recursive: true });
+      writeFileSync(s.saveTo, `${stdout}\n`);
+      console.log(`bench-aws: ${stdout} (saved to ${rel(s.saveTo)})`);
+    }
     if (s.expect !== undefined && stdout !== s.expect) {
       throw new Error(
         `bench-aws: "${s.label}": expected ${s.expect}, got ${stdout || "(nothing)"}`,

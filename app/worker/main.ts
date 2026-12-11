@@ -1,0 +1,111 @@
+// Channel worker entry point: `CHANNEL=sms node app/worker/main.ts` (design.md flow 4).
+// Env: CHANNEL (sms|email|push; or ROLE=worker-<channel>), FAKE_<CHANNEL>_URL (or PROVIDER_URL),
+// PG* (or DATABASE_URL), RABBITMQ_* (or AMQP_URL), VALKEY_URL,
+// QUOTA_RATE_PER_SECOND, QUOTA_BURST (the provider's shared bucket), WORKER_PREFETCH (batches in
+// flight), WORKER_CONCURRENCY (deliveries in flight), LEASE_MS, SEND_TIMEOUT_MS,
+// LEASE_MARGIN_MS, BACKOFF_BASE_MS, BACKOFF_CAP_MS, MAX_RETRY_AFTER_MS,
+// FAILPOINT=after_provider_accept, FAILPOINT_AT.
+import { z } from "zod";
+import { consumeBatches } from "../../adapters/broker/consumer.ts";
+import { DEFAULT_DELIVERY_LIMIT } from "../../adapters/broker/topology.ts";
+import { createProviderClient } from "../../adapters/provider/client.ts";
+import { createQuota } from "../../adapters/quota/token-bucket.ts";
+import type { Channel } from "../../contracts/alerts.ts";
+import {
+  amqpUrl,
+  databaseUrl,
+  Failpoint,
+  intVar,
+  parseEnv,
+  providerUrl,
+  valkeyUrl,
+  workerChannel,
+} from "../config.ts";
+import {
+  createLimiter,
+  createLog,
+  errorFields,
+  failpoint,
+  openBroker,
+  openDb,
+  openValkey,
+  processId,
+  runMain,
+  untilAborted,
+} from "../runtime.ts";
+import { createBatchHandler } from "./batch.ts";
+
+const channel = (() => {
+  try {
+    return workerChannel();
+  } catch {
+    return undefined;
+  }
+})();
+const role = channel ? `worker-${channel}` : "worker";
+const log = createLog(role);
+
+runMain(log, async (s) => {
+  const ch: Channel = channel ?? workerChannel(); // throws ConfigError with the variable name
+  const env = parseEnv(
+    z.object({
+      QUOTA_RATE_PER_SECOND: z.coerce.number().positive().default(100),
+      QUOTA_BURST: intVar(20),
+      WORKER_PREFETCH: intVar(2),
+      WORKER_CONCURRENCY: intVar(16),
+      LEASE_MS: intVar(60_000),
+      SEND_TIMEOUT_MS: intVar(2_000),
+      LEASE_MARGIN_MS: intVar(1_000),
+      BACKOFF_BASE_MS: intVar(50),
+      BACKOFF_CAP_MS: intVar(2_000),
+      MAX_RETRY_AFTER_MS: intVar(5_000),
+    }),
+  );
+  const afterAccept = failpoint("after_provider_accept", parseEnv(Failpoint), log);
+  const sql = openDb(s, databaseUrl(), role, env.WORKER_CONCURRENCY + 2);
+  const valkey = await openValkey(s, valkeyUrl(), log);
+  const conn = await openBroker(s, amqpUrl(), log);
+  const quota = createQuota<Channel>(valkey, {
+    buckets: {
+      sms: { ratePerSecond: env.QUOTA_RATE_PER_SECOND, burst: env.QUOTA_BURST },
+      email: { ratePerSecond: env.QUOTA_RATE_PER_SECOND, burst: env.QUOTA_BURST },
+      push: { ratePerSecond: env.QUOTA_RATE_PER_SECOND, burst: env.QUOTA_BURST },
+    },
+  });
+  const workerId = processId(role);
+
+  const handler = createBatchHandler({
+    sql,
+    channel: ch,
+    workerId,
+    quota,
+    provider: createProviderClient({ baseUrl: providerUrl(ch) }),
+    leaseMs: env.LEASE_MS,
+    sendTimeoutMs: env.SEND_TIMEOUT_MS,
+    leaseMarginMs: env.LEASE_MARGIN_MS,
+    backoff: { baseMs: env.BACKOFF_BASE_MS, capMs: env.BACKOFF_CAP_MS },
+    maxRetryAfterMs: env.MAX_RETRY_AFTER_MS,
+    limit: createLimiter(env.WORKER_CONCURRENCY),
+    afterAccept,
+    signal: s.signal,
+    rng: Math.random,
+    log,
+  });
+
+  const consumer = consumeBatches(conn, ch, {
+    prefetch: env.WORKER_PREFETCH,
+    deliveryLimit: DEFAULT_DELIVERY_LIMIT,
+    handler: ({ body }) => handler(body),
+    onError: (e, verdict) => log("batch handler error", { verdict, ...errorFields(e) }),
+  });
+  log("worker started", {
+    workerId,
+    channel: ch,
+    prefetch: env.WORKER_PREFETCH,
+    concurrency: env.WORKER_CONCURRENCY,
+  });
+
+  await untilAborted(s.signal);
+  // Stop taking batches and let the ones in flight settle (each send has its timeout).
+  await consumer.close();
+});

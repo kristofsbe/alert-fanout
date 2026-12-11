@@ -399,3 +399,55 @@ export async function readDelivery(sql: Queryable, id: number): Promise<Delivery
     outcomeSequence: r.outcome_sequence === null ? null : num(r.outcome_sequence),
   };
 }
+
+export async function alertExists(sql: Queryable, alertId: string): Promise<boolean> {
+  const rows = await sql<{ ok: boolean }[]>`
+    select exists (select 1 from alerts where id = ${alertId}) as ok`;
+  return one(rows, "alertExists").ok;
+}
+
+export type UnreachableDelivery = {
+  deliveryId: number;
+  residentId: number;
+  address: string;
+  channel: Channel;
+  attemptState: "failed" | "unknown";
+  attemptNo: number;
+  outcomeState: OutcomeState | null;
+};
+
+/**
+ * Deliveries of an alert that ended `failed` or `unknown`, by delivery id, after `afterId`.
+ * An `unknown` one can still turn `accepted` when a receipt arrives.
+ */
+export async function listUnreachable(
+  sql: Queryable,
+  p: { alertId: string; afterId: number; limit: number },
+): Promise<UnreachableDelivery[]> {
+  const rows = await sql<
+    {
+      id: number;
+      resident_id: number;
+      address: string;
+      channel: Channel;
+      attempt_state: "failed" | "unknown";
+      attempt_no: number;
+      outcome_state: OutcomeState | null;
+    }[]
+  >`
+    select d.id, d.resident_id, r.address, d.channel, d.attempt_state, d.attempt_no, d.outcome_state
+      from deliveries d join residents r on r.id = d.resident_id
+     where d.alert_id = ${p.alertId} and d.attempt_state in ('failed', 'unknown')
+       and d.id > ${p.afterId}
+     order by d.id
+     limit ${p.limit}`;
+  return rows.map((r) => ({
+    deliveryId: num(r.id),
+    residentId: num(r.resident_id),
+    address: r.address,
+    channel: r.channel,
+    attemptState: r.attempt_state,
+    attemptNo: num(r.attempt_no),
+    outcomeState: r.outcome_state,
+  }));
+}

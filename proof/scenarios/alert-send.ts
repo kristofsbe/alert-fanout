@@ -244,6 +244,7 @@ export default defineScenario({
       apps[`worker-${ch}`] = startNode(ctx, `worker-${ch}`, entry("worker"), {
         ...common,
         CHANNEL: ch,
+        PROVIDER_MODE: MODES[ch],
         QUOTA_RATE_PER_SECOND: "300",
         QUOTA_BURST: "30",
         WORKER_CONCURRENCY: "16",

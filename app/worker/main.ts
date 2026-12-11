@@ -4,13 +4,17 @@
 // QUOTA_RATE_PER_SECOND, QUOTA_BURST (the provider's shared bucket), WORKER_PREFETCH (batches in
 // flight), WORKER_CONCURRENCY (deliveries in flight), LEASE_MS, SEND_TIMEOUT_MS,
 // LEASE_MARGIN_MS, BACKOFF_BASE_MS, BACKOFF_CAP_MS, MAX_RETRY_AFTER_MS,
-// FAILPOINT=after_provider_accept, FAILPOINT_AT.
+// PROVIDER_MODE (keyed|unkeyed, required: the mode of the provider at FAKE_<CHANNEL>_URL; the
+// worker refuses to start if channel_settings disagrees and never sends an alert that froze
+// another mode), FAILPOINT=after_provider_accept, FAILPOINT_AT, RECORD_DELAY_MS (proof only).
 import { z } from "zod";
 import { consumeBatches } from "../../adapters/broker/consumer.ts";
 import { DEFAULT_DELIVERY_LIMIT } from "../../adapters/broker/topology.ts";
 import { createProviderClient } from "../../adapters/provider/client.ts";
 import { createQuota } from "../../adapters/quota/token-bucket.ts";
 import type { Channel } from "../../contracts/alerts.ts";
+import { ProviderMode } from "../../contracts/fake-provider.ts";
+import { channelSettingsMode } from "../../adapters/db/repo.ts";
 import {
   amqpUrl,
   databaseUrl,
@@ -33,7 +37,7 @@ import {
   runMain,
   untilAborted,
 } from "../runtime.ts";
-import { createBatchHandler } from "./batch.ts";
+import { assertModeMatches, createBatchHandler } from "./batch.ts";
 
 const channel = (() => {
   try {
@@ -59,10 +63,16 @@ runMain(log, async (s) => {
       BACKOFF_BASE_MS: intVar(50),
       BACKOFF_CAP_MS: intVar(2_000),
       MAX_RETRY_AFTER_MS: intVar(5_000),
+      PROVIDER_MODE: ProviderMode,
+      RECORD_DELAY_MS: intVar(0, 0),
     }),
   );
+  if (env.LEASE_MS < env.SEND_TIMEOUT_MS + env.LEASE_MARGIN_MS) {
+    throw new Error("LEASE_MS must be at least SEND_TIMEOUT_MS + LEASE_MARGIN_MS");
+  }
   const afterAccept = failpoint("after_provider_accept", parseEnv(Failpoint), log);
   const sql = openDb(s, databaseUrl(), role, env.WORKER_CONCURRENCY + 2);
+  assertModeMatches(ch, await channelSettingsMode(sql, ch), env.PROVIDER_MODE);
   const valkey = await openValkey(s, valkeyUrl(), log);
   const conn = await openBroker(s, amqpUrl(), log);
   const quota = createQuota<Channel>(valkey, {
@@ -77,6 +87,7 @@ runMain(log, async (s) => {
   const handler = createBatchHandler({
     sql,
     channel: ch,
+    providerMode: env.PROVIDER_MODE,
     workerId,
     quota,
     provider: createProviderClient({ baseUrl: providerUrl(ch) }),
@@ -87,6 +98,7 @@ runMain(log, async (s) => {
     maxRetryAfterMs: env.MAX_RETRY_AFTER_MS,
     limit: createLimiter(env.WORKER_CONCURRENCY),
     afterAccept,
+    recordDelayMs: env.RECORD_DELAY_MS,
     signal: s.signal,
     rng: Math.random,
     log,
@@ -101,6 +113,7 @@ runMain(log, async (s) => {
   log("worker started", {
     workerId,
     channel: ch,
+    providerMode: env.PROVIDER_MODE,
     prefetch: env.WORKER_PREFETCH,
     concurrency: env.WORKER_CONCURRENCY,
   });

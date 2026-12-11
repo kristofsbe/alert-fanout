@@ -231,34 +231,75 @@ export async function claimDelivery(
   return toAttempt(one(rows, "claim_delivery"));
 }
 
+type ClaimedRow = {
+  delivery_id: number;
+  attempt_no: number;
+  delivery_key: string;
+  channel: Channel;
+  mode: ProviderMode;
+  resident_id: number;
+  recipient: string;
+  title: string;
+  body: string;
+};
+const toClaimed = (r: ClaimedRow): ClaimedDelivery => ({
+  deliveryId: num(r.delivery_id),
+  attemptNo: num(r.attempt_no),
+  deliveryKey: r.delivery_key,
+  channel: r.channel,
+  mode: r.mode,
+  residentId: num(r.resident_id),
+  recipient: r.recipient,
+  title: r.title,
+  body: r.body,
+});
+
+/** Claims one queued delivery just before it is sent; undefined if it is not claimable. */
+export async function claimDeliveryForSend(
+  sql: Queryable,
+  p: { deliveryId: number; leaseUntil: Date; worker?: string },
+): Promise<ClaimedDelivery | undefined> {
+  const rows = await sql<ClaimedRow[]>`
+    select * from claim_delivery_for_send(${p.deliveryId}, ${p.leaseUntil}, ${p.worker ?? null})`;
+  return rows[0] === undefined ? undefined : toClaimed(rows[0]);
+}
+
+/** Ids of a batch's deliveries that are queued now, in id order (no lock, no claim). */
+export async function queuedDeliveryIds(sql: Queryable, batchId: number): Promise<number[]> {
+  const rows = await sql<{ id: number }[]>`
+    select id from deliveries where batch_id = ${batchId} and attempt_state = 'queued' order by id`;
+  return rows.map((r) => num(r.id));
+}
+
+/** The mode frozen on the alert for this channel; undefined if the alert has no such channel. */
+export async function alertChannelMode(
+  sql: Queryable,
+  alertId: string,
+  channel: Channel,
+): Promise<ProviderMode | undefined> {
+  const rows = await sql<{ mode: ProviderMode }[]>`
+    select mode::text as mode from alert_channels
+     where alert_id = ${alertId} and channel = ${channel}::channel`;
+  return rows[0]?.mode;
+}
+
+/** The configured mode for new alerts on this channel (channel_settings). */
+export async function channelSettingsMode(
+  sql: Queryable,
+  channel: Channel,
+): Promise<ProviderMode | undefined> {
+  const rows = await sql<{ mode: ProviderMode }[]>`
+    select mode::text as mode from channel_settings where channel = ${channel}::channel`;
+  return rows[0]?.mode;
+}
+
 export async function claimBatchDeliveries(
   sql: Queryable,
   p: { batchId: number; leaseUntil: Date; worker?: string },
 ): Promise<ClaimedDelivery[]> {
-  const rows = await sql<
-    {
-      delivery_id: number;
-      attempt_no: number;
-      delivery_key: string;
-      channel: Channel;
-      mode: ProviderMode;
-      resident_id: number;
-      recipient: string;
-      title: string;
-      body: string;
-    }[]
-  >`select * from claim_batch_deliveries(${p.batchId}, ${p.leaseUntil}, ${p.worker ?? null})`;
-  return rows.map((r) => ({
-    deliveryId: num(r.delivery_id),
-    attemptNo: num(r.attempt_no),
-    deliveryKey: r.delivery_key,
-    channel: r.channel,
-    mode: r.mode,
-    residentId: num(r.resident_id),
-    recipient: r.recipient,
-    title: r.title,
-    body: r.body,
-  }));
+  const rows = await sql<ClaimedRow[]>`
+    select * from claim_batch_deliveries(${p.batchId}, ${p.leaseUntil}, ${p.worker ?? null})`;
+  return rows.map(toClaimed);
 }
 
 export type RecordAttempt = {

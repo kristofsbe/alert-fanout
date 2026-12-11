@@ -2,7 +2,7 @@
 // receipts, the lease reaper in both modes, and the outbox.
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import type { Channel } from "../../contracts/alerts.ts";
-import type { ProviderMode, ReceiptStatus } from "../../contracts/fake-provider.ts";
+import type { ProviderMode, Receipt, ReceiptStatus } from "../../contracts/fake-provider.ts";
 import { alertWithDeliveries, insertResidents, recount } from "./fixtures.ts";
 import {
   applyReceipt,
@@ -64,7 +64,7 @@ const receipt = (
     status,
     sequence: status === "sent" ? 1 : 2,
     occurredAt: new Date().toISOString(),
-  });
+  } as Receipt);
 const state = async (d: D) => {
   const r = await readDelivery(db.app, d.id);
   return {
@@ -484,7 +484,8 @@ describe("receipts", () => {
       status: "sent",
       sequence: 2,
       occurredAt: new Date().toISOString(),
-    });
+      // Deliberately outside the contract: the database CHECK must refuse it on its own.
+    } as unknown as Receipt);
     await expect(bad).rejects.toMatchObject({ code: "23514" });
   });
 });

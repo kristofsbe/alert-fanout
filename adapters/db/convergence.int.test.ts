@@ -141,12 +141,17 @@ test("receipts, attempt writes and reaping in any order converge to the provider
           channel: d.channel,
           occurredAt: new Date().toISOString(),
         };
-        const sent = { ...base, receiptId: `${d.id}-1`, status: "sent" as const, sequence: 1 };
+        const sent = {
+          ...base,
+          receiptId: `${d.id}-1`,
+          status: "sent" as const,
+          sequence: 1 as const,
+        };
         const term = {
           ...base,
           receiptId: `${d.id}-2`,
           status: script.terminal,
-          sequence: 2,
+          sequence: 2 as const,
         };
         const list = [sent, term];
         if (script.duplicateSent) list.push(sent);

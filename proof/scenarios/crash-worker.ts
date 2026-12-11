@@ -276,13 +276,23 @@ export default defineScenario({
       pushRow,
     );
     const unreachable = await listUnreachable(api.base, alertId);
+    const unknownListed = unreachable.filter((u) => u.attemptState === "unknown");
+    const failedReceipts = final.filter((r) => r.outcome_state === "failed").map((r) => r.id);
     ctx.assert(
-      "GET /alerts/:id/unreachable lists exactly that one push delivery as unknown",
-      unreachable.length === 1 &&
-        unreachable[0]?.deliveryId === killed.push.id &&
-        unreachable[0].attemptState === "unknown" &&
-        unreachable[0].channel === "push",
-      unreachable,
+      "GET /alerts/:id/unreachable lists that one push delivery as unknown, plus exactly the deliveries with a failed receipt",
+      unknownListed.length === 1 &&
+        unknownListed[0]?.deliveryId === killed.push.id &&
+        unknownListed[0].channel === "push" &&
+        failedReceipts.length > 0 &&
+        sameJson(
+          unreachable
+            .filter((u) => u.deliveryId !== killed.push.id)
+            .map((u) => u.deliveryId)
+            .sort((a, b) => a - b),
+          failedReceipts.sort((a, b) => a - b),
+        ) &&
+        unreachable.every((u) => u.attemptState === "unknown" || u.outcomeState === "failed"),
+      { unknown: unknownListed, listed: unreachable.length, failedReceipts: failedReceipts.length },
     );
     assertOracle(
       ctx,

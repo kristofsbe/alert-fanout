@@ -445,16 +445,28 @@ export default defineScenario({
       after = body.nextAfter;
     }
     const unreachable = rows.filter(
-      (r) => r.attempt_state === "failed" || r.attempt_state === "unknown",
+      (r) =>
+        r.attempt_state === "failed" ||
+        r.attempt_state === "unknown" ||
+        r.outcome_state === "failed",
+    );
+    const acceptedThenFailed = rows.filter(
+      (r) => r.attempt_state === "accepted" && r.outcome_state === "failed",
     );
     ctx.assert(
-      "GET /alerts/:id/unreachable pages through exactly the failed and unknown deliveries",
+      "GET /alerts/:id/unreachable pages through exactly the failed and unknown deliveries and the failed receipts (at least one provider-accepted delivery with a failed receipt)",
       listed.length === unreachable.length &&
         sameJson(
           [...listed].sort((a, b) => a - b),
           unreachable.map((r) => r.resident_id).sort((a, b) => a - b),
-        ),
-      { listed: listed.length, expected: unreachable.length },
+        ) &&
+        acceptedThenFailed.length > 0 &&
+        acceptedThenFailed.every((r) => listed.includes(r.resident_id)),
+      {
+        listed: listed.length,
+        expected: unreachable.length,
+        acceptedThenFailed: acceptedThenFailed.length,
+      },
     );
 
     // 4. Graceful shutdown.

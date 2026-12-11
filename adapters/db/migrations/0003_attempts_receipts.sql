@@ -275,7 +275,9 @@ RETURN _apply_attempt(p_delivery_id, NULL, 'sending', false, NULL, p_lease_until
   'worker', p_worker, NULL, false);
 
 -- Claims every queued delivery of a batch that no other transaction holds, and returns what the
--- worker needs to send them.
+-- worker needs to send them. Rows are taken in counter-shard order (id % 8, then id), so every
+-- transaction that moves many deliveries locks the shared counter shards in the same order and
+-- concurrent claims cannot deadlock.
 CREATE FUNCTION claim_batch_deliveries(
   p_batch_id bigint, p_lease_until timestamptz, p_worker text DEFAULT NULL)
 RETURNS SETOF claimed_delivery
@@ -290,7 +292,7 @@ BEGIN
   FOR r IN
     SELECT d.id FROM deliveries d
      WHERE d.batch_id = p_batch_id AND d.attempt_state = 'queued'
-     ORDER BY d.id
+     ORDER BY d.id % 8, d.id
        FOR UPDATE SKIP LOCKED
   LOOP
     a := _apply_attempt(r.id, NULL, 'sending', false, NULL, p_lease_until, 'worker', p_worker, NULL, false);
@@ -373,9 +375,11 @@ BEGIN
 END
 $$;
 
--- Lease expiry: sending(n) past its lease is an ambiguous result. Keyed: queued(n + 1) in a new
+-- Lease expiry: sending(n) at or past its lease is an ambiguous result (as core's lease_expired). Keyed: queued(n + 1) in a new
 -- outbox batch; unkeyed: unknown(n). Attempt limit, uncertainty and outcome rules as in
--- attempt_step. Rows other transactions hold are skipped.
+-- attempt_step. Rows other transactions hold are skipped. The oldest leases are picked; they are
+-- then moved in counter-shard order (alert, channel, id % 8), the lock order claim_batch_deliveries
+-- and fanout_chunk use, so the reaper cannot deadlock with them.
 CREATE FUNCTION reap_expired_leases(
   p_now timestamptz DEFAULT now(), p_limit integer DEFAULT 1000, p_batch_size integer DEFAULT 500)
 RETURNS SETOF reap_result
@@ -391,11 +395,14 @@ DECLARE
   v_requeued bigint[] := '{}';
 BEGIN
   FOR r IN
-    SELECT d.id, d.attempt_no FROM deliveries d
-     WHERE d.attempt_state = 'sending' AND d.attempt_lease_until < p_now
-     ORDER BY d.attempt_lease_until, d.id
-     LIMIT p_limit
-       FOR UPDATE SKIP LOCKED
+    SELECT e.id, e.attempt_no FROM (
+      SELECT d.id, d.attempt_no, d.alert_id, d.channel FROM deliveries d
+       WHERE d.attempt_state = 'sending' AND d.attempt_lease_until <= p_now
+       ORDER BY d.attempt_lease_until, d.id
+       LIMIT p_limit
+         FOR UPDATE SKIP LOCKED
+    ) e
+     ORDER BY e.alert_id, e.channel, e.id % 8, e.id
   LOOP
     a := _apply_attempt(r.id, r.attempt_no, 'queued', true, NULL, NULL, 'reaper', NULL, NULL, true);
     v_ids := v_ids || r.id;

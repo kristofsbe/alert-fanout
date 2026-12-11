@@ -74,8 +74,14 @@ Wired later as `vp run bench:up` → `vp run bench` → `vp run bench:down`. Und
    aws resourcegroupstaggingapi get-resources --tag-filters Key=project,Values=alert-fanout
    ```
 
-   An empty list means nothing tagged is left. Resources AWS creates on Terraform's behalf (ENIs, the Route 53 hosted zone behind the Cloud Map namespace, the RDS-managed master secret) may not carry the tags: check those separately.
+   An empty list means nothing tagged is left. What the tag check does not cover:
+   - Resources AWS creates on Terraform's behalf (ENIs, the Route 53 hosted zone behind the Cloud Map namespace, the RDS-managed master secret) may not carry the tags: check those separately.
+   - IAM roles are global, not regional: list them separately (names start with `alert-fanout-`).
+   - Things with no tags of their own: route table associations, the inline execution policy, the secret version, ECR images and log streams. They go with their parent resource.
+   - Destroyed ECS task definitions stay as INACTIVE revisions (no charge), and the tagging API can list a deleted resource for a while after deletion.
 
 ## Local check
 
-`vp run infra:check` runs `terraform fmt -check`, `terraform init -backend=false` and `terraform validate`, then `terraform test`: an offline plan against mocked providers (`tests/plan.tftest.hcl`) that runs the provider's attribute validation on the default values and checks the topology (public IPs for tasks, only the api behind the ALB, private data stores, no credentials in task definitions, `operator_cidr` not open to the world). It needs no AWS credentials and makes no AWS calls. Terraform's data directory and provider cache live under `.tools/terraform/`.
+`vp run infra:check` runs `terraform fmt -check`, `terraform init -backend=false` and `terraform validate`, then `terraform test`: an offline plan against mocked providers (`tests/plan.tftest.hcl`) that runs the provider's attribute validation on the default values and checks the topology (public IPs for tasks, only the api behind the ALB, private data stores, no credentials in task definitions or `extra_environment`, `operator_cidr` a canonical /24 or narrower), network exposure (only the ALB rule admits an address range; data stores admit only the tasks group; private subnets have no route out), teardown (no deletion protection, final snapshots, backups or secret recovery window) and sizes (one `mq.m7g.medium`, single-AZ `db.t4g.medium` on 20 GB gp3, one `cache.t4g.micro`). It needs no AWS credentials and makes no AWS calls: the check refuses test files without `mock_provider` for every provider, drops `AWS_*` and `TF_*` from the environment, and points the AWS SDK at empty config files and a closed local endpoint. Terraform's data directory and provider cache live under `.tools/terraform/`.
+
+Default tags cannot be checked offline: a mocked provider does not compute `tags_all`.

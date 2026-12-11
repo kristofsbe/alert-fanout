@@ -5,7 +5,7 @@ variable "region" {
 }
 
 variable "operator_cidr" {
-  description = "CIDR allowed to reach the load balancer (the operator's own address, e.g. 203.0.113.7/32). No default on purpose."
+  description = "CIDR allowed to reach the load balancer: the operator's own address, e.g. 203.0.113.7/32 (/24 or narrower). No default on purpose."
   type        = string
 
   # A /24 or longer, written canonically: "1.2.3.4/0" or "10.0.0.0/8" would open the load balancer

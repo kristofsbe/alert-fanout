@@ -1,0 +1,14 @@
+# Only what the image needs: manifests and the runtime sources (no tests, UI, proof, infra).
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!app/
+!core/
+!adapters/
+!contracts/
+app/ui/
+!app/ui/package.json
+**/*.test.ts
+**/*.typetest.ts
+**/node_modules

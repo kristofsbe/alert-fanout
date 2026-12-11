@@ -69,6 +69,22 @@ mock_provider "random" {
   }
 }
 
+override_resource {
+  target          = aws_secretsmanager_secret.db_app
+  override_during = plan
+  values = {
+    arn = "arn:aws:secretsmanager:eu-west-1:000000000000:secret:db-app-mock"
+  }
+}
+
+override_resource {
+  target          = random_password.db_app
+  override_during = plan
+  values = {
+    result = "mockdbapppasswordvalue"
+  }
+}
+
 variables {
   operator_cidr = "203.0.113.7/32"
   image_tag     = "test"
@@ -144,11 +160,69 @@ run "no_credentials_in_task_definitions" {
   }
 
   assert {
+    condition     = alltrue([for td in aws_ecs_task_definition.role : !strcontains(td.container_definitions, random_password.db_app.result)])
+    error_message = "the af_app password appears in no task definition"
+  }
+
+  # Runtime roles log in as af_app; only the fake providers get no credentials.
+  assert {
+    condition = alltrue([
+      for role, td in aws_ecs_task_definition.role :
+      startswith(role, "fake-") ? length(jsondecode(td.container_definitions)[0].secrets) == 0 : (
+        toset([for s in jsondecode(td.container_definitions)[0].secrets : s.name]) == toset(["PGUSER", "PGPASSWORD", "RABBITMQ_USERNAME", "RABBITMQ_PASSWORD"]) &&
+        alltrue([
+          for s in jsondecode(td.container_definitions)[0].secrets :
+          startswith(s.valueFrom, startswith(s.name, "PG") ? "${aws_secretsmanager_secret.db_app.arn}:" : "${aws_secretsmanager_secret.rabbitmq.arn}:")
+        ])
+      )
+    ])
+    error_message = "runtime roles get the af_app login and the broker user from Secrets Manager; fake providers get none"
+  }
+
+  assert {
     condition = alltrue([
       for td in aws_ecs_task_definition.role :
-      toset([for s in jsondecode(td.container_definitions)[0].secrets : s.name]) == toset(["PGUSER", "PGPASSWORD", "RABBITMQ_USERNAME", "RABBITMQ_PASSWORD"])
+      !strcontains(td.container_definitions, aws_db_instance.postgres.master_user_secret[0].secret_arn)
     ])
-    error_message = "database and broker credentials come from Secrets Manager"
+    error_message = "no default role gets the owner login"
+  }
+}
+
+run "owner_login_only_for_migration_and_seed" {
+  command = plan
+
+  variables {
+    services = {
+      "api"     = { command = ["node", "app/api/main.ts"], desired_count = 1, cpu = 512, memory = 1024 }
+      "migrate" = { command = ["node", "app/migrate/main.ts"], desired_count = 0, cpu = 256, memory = 512 }
+      "bench"   = { command = ["node", "app/bench/main.ts"], desired_count = 0, cpu = 256, memory = 512 }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["migrate", "bench"] : alltrue([
+        for s in jsondecode(aws_ecs_task_definition.role[role].container_definitions)[0].secrets :
+        s.name == "PGUSER" || s.name == "PGPASSWORD" ? startswith(s.valueFrom, "${aws_db_instance.postgres.master_user_secret[0].secret_arn}:") : true
+      ])
+    ])
+    error_message = "migrate and bench log in as the owner"
+  }
+
+  assert {
+    condition = contains(
+      [for s in jsondecode(aws_ecs_task_definition.role["migrate"].container_definitions)[0].secrets : s.valueFrom if s.name == "AF_APP_PASSWORD"],
+      "${aws_secretsmanager_secret.db_app.arn}:password::",
+    )
+    error_message = "the migration sets the af_app password from its secret"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_ecs_task_definition.role["api"].container_definitions)[0].secrets :
+      !startswith(s.valueFrom, aws_db_instance.postgres.master_user_secret[0].secret_arn) && s.name != "AF_APP_PASSWORD"
+    ])
+    error_message = "the api never gets the owner login"
   }
 }
 
@@ -344,6 +418,11 @@ run "destroyable" {
   assert {
     condition     = aws_secretsmanager_secret.rabbitmq.recovery_window_in_days == 0
     error_message = "the broker secret is deleted at once on destroy"
+  }
+
+  assert {
+    condition     = aws_secretsmanager_secret.db_app.recovery_window_in_days == 0
+    error_message = "the af_app secret is deleted at once on destroy"
   }
 
   assert {

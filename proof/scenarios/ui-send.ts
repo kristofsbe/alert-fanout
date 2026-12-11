@@ -382,7 +382,13 @@ export default defineScenario({
     // 6. The unreachable list, paged in the UI, equals the API's list and the database.
     await page.getByRole("button", { name: "Refresh" }).click();
     await pause(500);
-    const listed: { deliveryId: number; channel: string; attemptState: string }[] = [];
+    type Listed = {
+      deliveryId: number;
+      channel: string;
+      attemptState: string;
+      outcomeState: string | null;
+    };
+    const listed: Listed[] = [];
     for (let n = 1; n <= 200; n++) {
       await page.getByText(`Page ${n}`, { exact: true }).waitFor();
       // The rows shown belong to the current cursor and nothing is loading.
@@ -401,6 +407,8 @@ export default defineScenario({
             deliveryId: Number(tr.getAttribute("data-delivery-id")),
             channel: tr.querySelector("[data-field=channel]")?.textContent ?? "",
             attemptState: tr.querySelector("[data-field=attemptState]")?.textContent ?? "",
+            outcomeState:
+              tr.querySelector("[data-field=outcomeState]")?.getAttribute("data-value") ?? null,
           })),
         )),
       );
@@ -412,21 +420,38 @@ export default defineScenario({
     }
     const fromApi = await listUnreachable(api.base, alertId);
     const fromDb = rows.filter(
-      (r) => r.attempt_state === "failed" || r.attempt_state === "unknown",
+      (r) =>
+        r.attempt_state === "failed" ||
+        r.attempt_state === "unknown" ||
+        r.outcome_state === "failed",
     );
-    const key = (i: { deliveryId: number; channel: string; attemptState: string }) =>
-      `${i.deliveryId}:${i.channel}:${i.attemptState}`;
+    const key = (i: Listed) =>
+      `${i.deliveryId}:${i.channel}:${i.attemptState}:${i.outcomeState ?? "none"}`;
+    const acceptedThenFailed = listed.filter(
+      (i) => i.attemptState === "accepted" && i.outcomeState === "failed",
+    );
     ctx.assert(
-      "the UI's paged unreachable list equals GET /alerts/:id/unreachable and the failed + unknown deliveries",
+      "the UI's paged unreachable list equals GET /alerts/:id/unreachable and the failed + unknown deliveries + failed receipts, with at least one provider-accepted delivery whose receipt failed",
       fromDb.length > 0 &&
+        acceptedThenFailed.length > 0 &&
         sameJson(listed.map(key), fromApi.map(key)) &&
         sameJson(
           listed.map(key),
           fromDb.map((r) =>
-            key({ deliveryId: r.id, channel: r.channel, attemptState: r.attempt_state }),
+            key({
+              deliveryId: r.id,
+              channel: r.channel,
+              attemptState: r.attempt_state,
+              outcomeState: r.outcome_state,
+            }),
           ),
         ),
-      { ui: listed.length, api: fromApi.length, db: fromDb.length },
+      {
+        ui: listed.length,
+        api: fromApi.length,
+        db: fromDb.length,
+        acceptedThenFailed: acceptedThenFailed.length,
+      },
     );
 
     // 7. The oracle, as in every scenario that sends.

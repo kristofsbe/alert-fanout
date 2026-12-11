@@ -1,4 +1,3 @@
-// draft: needs Gemini pass
 // Pure helpers for the alert page: what "finished" means and the text for the live region.
 import type { AlertProgress, ProgressCounts } from "../../../contracts/alerts.ts";
 import { CHANNEL_LABEL } from "./labels.ts";
@@ -14,10 +13,10 @@ export const percent = (part: number, whole: number) =>
   whole === 0 ? 0 : Math.floor((part * 100) / whole);
 
 export function statusText(p: AlertProgress | undefined): string {
-  if (p === undefined) return "Connecting to the progress stream…";
-  if (!p.fanoutDone) return "Selecting residents in the area…";
-  if (!attemptsDone(p)) return "Sending…";
-  return "All attempts finished. Delivery receipts can still update the receipt columns.";
+  if (p === undefined) return "Connecting to live progress…";
+  if (!p.fanoutDone) return "Selecting residents in the affected area…";
+  if (!attemptsDone(p)) return "Sending alerts…";
+  return "All attempts finished. Receipt columns may still update as providers report delivery outcomes.";
 }
 
 /** One sentence per channel for the polite live region. */

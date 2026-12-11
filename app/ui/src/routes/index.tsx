@@ -1,4 +1,3 @@
-// draft: needs Gemini pass
 // New alert: draw the area as parcels, write the message, pick channels, send.
 import type { ParcelEditorValue } from "@kristofsbe/parcel-editor";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
@@ -62,8 +61,10 @@ function NewAlert() {
     e.preventDefault();
     if (!area.ok || area.area === undefined) {
       setProblem({
-        error: "The alert has no area.",
-        issues: [{ path: "area", message: area.ok ? "Draw at least one parcel." : area.error }],
+        error: "Select an affected area before sending.",
+        issues: [
+          { path: "area", message: area.ok ? "Draw at least one parcel on the map." : area.error },
+        ],
       });
       return;
     }
@@ -80,7 +81,7 @@ function NewAlert() {
       }
       setProblem(await problemOf(res));
     } catch (err) {
-      setProblem({ error: `The API could not be reached: ${String(err)}` });
+      setProblem({ error: `Could not reach the API: ${String(err)}` });
     } finally {
       setSending(false);
     }
@@ -113,8 +114,8 @@ function NewAlert() {
       <section aria-labelledby={ids.area}>
         <h2 id={ids.area}>Affected area</h2>
         <p className="hint">
-          Draw one or more parcels. The alert goes to everyone registered at an address inside them,
-          border included.
+          Draw one or more parcels on the map. Every resident registered inside the selected area,
+          border included, receives the alert.
         </p>
         <ClientParcelEditor
           value={parcels}
@@ -122,7 +123,7 @@ function NewAlert() {
           center={TOWN_CENTER}
           zoom={12.5}
           label="Parcel editor for the affected area"
-          fallback="Loading the map editor…"
+          fallback="Loading map editor…"
         />
         <p className="area-summary" aria-live="polite">
           {parcelCount === 0

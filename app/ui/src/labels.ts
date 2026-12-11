@@ -1,12 +1,11 @@
-// draft: needs Gemini pass
 import type { Channel, ProgressCounts } from "../../../contracts/alerts.ts";
 
 export const CHANNELS: readonly Channel[] = ["sms", "email", "push"];
 
 export const CHANNEL_LABEL: Record<Channel, string> = {
-  sms: "Text message (SMS)",
+  sms: "SMS",
   email: "Email",
-  push: "App push",
+  push: "Push notification",
 };
 
 /** Counter columns in display order: attempt states, then outcomes from delivery receipts. */

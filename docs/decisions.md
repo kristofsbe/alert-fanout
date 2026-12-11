@@ -124,3 +124,9 @@ Parked:
 - The browser calls `/api` on its own origin and the UI server forwards it, so the API needs no CORS.
 - The area sent to the API is the exact union of the drawn parcels (shared edges dropped), because the database refuses an invalid MultiPolygon.
 - Not added: `@vitejs/plugin-react` (hot reload in development only); `vp run ui:dev` is a build plus preview.
+
+## Review round · end of lane (Sol, 2026-12-11)
+
+- Release: the build job runs with `contents: read` and refuses a tag whose commit is not on `main`; only the publish job gets `contents: write`. A tag ruleset blocks updating or deleting `v*` tags.
+- Proof pack: `scripts/proof-pack.ts` packs one proof run (one `runId`) that covers every scenario in `proof/scenarios/`, at HEAD from a clean worktree, with each scenario's required artifacts and the unit, integration and Quint reports. Output from other runs of the same commit stays out of the zip.
+- `bench-aws.ts` polls each one-off task with `describe-tasks` to a deadline (driver: 5,400 s plus the receipt wait plus 900 s for start-up; migration: 900 s) instead of the CLI waiter, which stops after 10 minutes. Each task ARN is kept in `.tools/terraform-bench/out/<family>-task-arn.txt`.

@@ -55,7 +55,7 @@ resource "aws_service_discovery_service" "role" {
 }
 
 # IAM. The execution role (used by ECS to start a task) pulls the image, writes logs and reads the
-# two credential secrets. The task role (used by the app) has no permissions: the app calls no AWS
+# credential secrets. The task role (used by the app) has no permissions: the app calls no AWS
 # API; it gets its credentials as environment variables injected from Secrets Manager.
 
 data "aws_iam_policy_document" "ecs_tasks_assume" {
@@ -101,6 +101,7 @@ data "aws_iam_policy_document" "execution" {
     actions = ["secretsmanager:GetSecretValue"]
     resources = [
       aws_db_instance.postgres.master_user_secret[0].secret_arn,
+      aws_secretsmanager_secret.db_app.arn,
       aws_secretsmanager_secret.rabbitmq.arn,
     ]
   }
@@ -119,11 +120,16 @@ resource "aws_iam_role" "task" {
 
 # Task definitions. Connection settings are plain environment variables; credentials are `secrets`
 # (Secrets Manager ARN + JSON key), resolved by ECS at task start and never stored in the task
-# definition.
+# definition. Which login a role gets:
+#   owner_roles (migrate, bench)  the RDS owner login; plus AF_APP_PASSWORD, which the migration
+#                                 sets as the af_app password
+#   fake-*                        none: the fake providers use no database and no broker
+#   every other role              af_app, plus the broker user
 
 locals {
-  rds_secret_arn = aws_db_instance.postgres.master_user_secret[0].secret_arn
-  mq_secret_arn  = aws_secretsmanager_secret.rabbitmq.arn
+  rds_secret_arn    = aws_db_instance.postgres.master_user_secret[0].secret_arn
+  db_app_secret_arn = aws_secretsmanager_secret.db_app.arn
+  mq_secret_arn     = aws_secretsmanager_secret.rabbitmq.arn
 
   common_environment = merge(
     {
@@ -142,12 +148,27 @@ locals {
     var.extra_environment,
   )
 
-  common_secrets = [
-    { name = "PGUSER", valueFrom = "${local.rds_secret_arn}:username::" },
-    { name = "PGPASSWORD", valueFrom = "${local.rds_secret_arn}:password::" },
+  broker_secrets = [
     { name = "RABBITMQ_USERNAME", valueFrom = "${local.mq_secret_arn}:username::" },
     { name = "RABBITMQ_PASSWORD", valueFrom = "${local.mq_secret_arn}:password::" },
   ]
+  owner_secrets = concat([
+    { name = "PGUSER", valueFrom = "${local.rds_secret_arn}:username::" },
+    { name = "PGPASSWORD", valueFrom = "${local.rds_secret_arn}:password::" },
+    { name = "AF_APP_PASSWORD", valueFrom = "${local.db_app_secret_arn}:password::" },
+  ], local.broker_secrets)
+  app_secrets = concat([
+    { name = "PGUSER", valueFrom = "${local.db_app_secret_arn}:username::" },
+    { name = "PGPASSWORD", valueFrom = "${local.db_app_secret_arn}:password::" },
+  ], local.broker_secrets)
+
+  role_secrets = {
+    for role in keys(var.services) : role => (
+      contains(var.owner_roles, role) ? local.owner_secrets :
+      startswith(role, "fake-") ? [] :
+      local.app_secrets
+    )
+  }
 }
 
 resource "aws_ecs_task_definition" "role" {
@@ -175,7 +196,7 @@ resource "aws_ecs_task_definition" "role" {
       environment = [
         for name, value in merge(local.common_environment, each.value.environment, { ROLE = each.key }) : { name = name, value = value }
       ]
-      secrets = local.common_secrets
+      secrets = local.role_secrets[each.key]
       portMappings = contains(local.http_roles, each.key) ? [
         { containerPort = var.container_port, protocol = "tcp" }
       ] : []

@@ -1,5 +1,5 @@
 # Recording environment for the AWS benchmark run (about two hours, then destroyed).
-# Local state only: no backend block. State files are gitignored (they hold the broker password).
+# Local state only: no backend block. State files are gitignored (they hold generated passwords).
 terraform {
   required_version = "= 1.17.3"
 

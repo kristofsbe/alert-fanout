@@ -2,7 +2,7 @@
 
 # Recording infrastructure (AWS)
 
-Terraform for the one AWS run: about two hours for the benchmark and the video, then destroyed. Nothing here runs permanently. Terraform 1.17.3, AWS provider 6.75.x, local state only (no remote backend; state files are gitignored because they hold the generated broker password).
+Terraform for the one AWS run: about two hours for the benchmark and the video, then destroyed. Nothing here runs permanently. Terraform 1.17.3, AWS provider 6.75.x, local state only (no remote backend; state files are gitignored because they hold the generated broker and `af_app` passwords).
 
 Every resource carries the tags `project=alert-fanout` and `purpose=recording` (provider `default_tags`).
 
@@ -15,7 +15,7 @@ Every resource carries the tags `project=alert-fanout` and `purpose=recording` (
 | Images     | ECR repository `alert-fanout` (one image; the role is chosen by the command), `force_delete` on.                                                                                                               |
 | Compute    | ECS cluster (Fargate), one service and task definition per role: `api`, `fanout`, `dispatcher`, `worker-sms`, `worker-email`, `worker-push`, `receipts`, `reaper`, `fake-sms`, `fake-email`, `fake-push`.      |
 | Discovery  | Cloud Map private DNS namespace `alert-fanout.internal`: `api`, `fake-sms`, `fake-email`, `fake-push` resolve as `<role>.alert-fanout.internal`.                                                               |
-| Logs, IAM  | CloudWatch log group `/ecs/alert-fanout` (1 day retention). Execution role: pull from this repository, write to this log group, read the two credential secrets. Task role: no permissions.                    |
+| Logs, IAM  | CloudWatch log group `/ecs/alert-fanout` (1 day retention). Execution role: pull from this repository, write to this log group, read the credential secrets. Task role: no permissions.                        |
 | PostgreSQL | RDS PostgreSQL 18.7, `db.t4g.medium`, single-AZ, 20 GB gp3, private, no backups, master password managed by RDS in Secrets Manager. Parameter group: `rds.force_ssl`, `pg_stat_statements`, `track_io_timing`. |
 | RabbitMQ   | Amazon MQ for RabbitMQ 4.3, `mq.m7g.medium`, single instance, private, AMQPS on 5671. Password from `random_password`, stored in a Secrets Manager secret.                                                     |
 | Valkey     | ElastiCache for Valkey 9.1, node-based replication group with one `cache.t4g.micro` node, TLS in transit, encryption at rest, no snapshots.                                                                    |
@@ -27,7 +27,7 @@ Choices:
 
 - **Valkey node-based, not Serverless.** Serverless for Valkey bills stored data (minimum 100 MB) plus ECPUs; its cost depends on the benchmark's request volume and it does not pin a minor version. One `cache.t4g.micro` node has a fixed hourly price and runs exactly 9.1. A T-class node runs on CPU credits; the provider rate-limit buckets are a light load, but if `CPUCreditBalance` falls during a rehearsal, set `valkey_node_type` to an m-class node.
 - **No AUTH on Valkey.** It is reachable only from the tasks security group, and the run uses synthetic data.
-- **Credentials.** Tasks get `PGUSER`, `PGPASSWORD`, `RABBITMQ_USERNAME` and `RABBITMQ_PASSWORD` through the task definition's `secrets` (Secrets Manager ARN plus JSON key). ECS resolves them at task start; the task definition holds only the ARN.
+- **Credentials.** Tasks get `PGUSER`, `PGPASSWORD`, `RABBITMQ_USERNAME` and `RABBITMQ_PASSWORD` through the task definition's `secrets` (Secrets Manager ARN plus JSON key). ECS resolves them at task start; the task definition holds only the ARN. The runtime services log in to PostgreSQL as `af_app` (password from `random_password`, in its own secret). Only the roles in `owner_roles` (`migrate`, `bench`) get the RDS owner login, plus `AF_APP_PASSWORD`, which the migration sets as the `af_app` password. The fake providers get no credentials.
 - **T-class RDS.** RDS runs T instances in unlimited mode: a sustained CPU burst costs extra CPU credits rather than slowing the run. For the measured run, `postgres_instance_class` can be raised (for example to an m7g class).
 
 Environment variables every task gets (names are a proposal for the app entry points): `ROLE`, `PORT`, `PGHOST`, `PGPORT`, `PGDATABASE`, `PGSSLMODE=require`, `RABBITMQ_ENDPOINT` (`amqps://…:5671`), `VALKEY_URL` (`rediss://…:6379`), `API_INTERNAL_URL`, `FAKE_SMS_URL`, `FAKE_EMAIL_URL`, `FAKE_PUSH_URL`, plus `extra_environment`.
@@ -52,7 +52,7 @@ Approximate on-demand prices. The AWS pricing pages render their regional tables
 | RDS PostgreSQL                              | `db.t4g.medium` single-AZ + 20 GB gp3 | to verify                              | RDS pricing page tables did not render; CPU credits above baseline are $0.075 per vCPU-hour                     |
 | ElastiCache Valkey                          | 1 × `cache.t4g.micro`                 | to verify                              | Node price did not render. Serverless for comparison: $0.084 per GB-hour, $0.0023 per million ECPUs (us-east-1) |
 | Public IPv4 addresses (tasks and ALB nodes) | about 16                              | to verify                              |                                                                                                                 |
-| Secrets Manager                             | 2 secrets                             | to verify (billed per month, prorated) |                                                                                                                 |
+| Secrets Manager                             | 3 secrets                             | to verify (billed per month, prorated) |                                                                                                                 |
 | CloudWatch Logs, ECR storage, data transfer | 1 day retention, one image            | to verify (usage-based)                |                                                                                                                 |
 
 Not included: no NAT gateway, no VPC endpoints, no Multi-AZ, no backups, no Container Insights.

@@ -26,6 +26,14 @@ vp run verify
 vp run proof --list
 ```
 
+Operator UI (`app/ui`, TanStack Start with the parcel editor) against an API on `http://127.0.0.1:3000`, served on `http://localhost:4173`:
+
+```sh
+API_URL=http://127.0.0.1:3000 vp run ui:dev
+```
+
+The browser calls the API under `/api` on the UI's own origin; the UI server forwards those requests to `API_URL`. `vp run proof ui-send` runs it end to end in Chromium (once: `pnpm exec playwright install chromium`).
+
 ## License
 
 MIT

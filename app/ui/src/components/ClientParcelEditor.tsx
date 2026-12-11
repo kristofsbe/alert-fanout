@@ -1,7 +1,7 @@
 // The parcel editor, rendered in the browser only: the map, its canvas and MapLibre's worker stay
 // out of server rendering and hydration (parcel-editor README, "Server rendering").
 import type { ParcelEditorProps } from "@kristofsbe/parcel-editor";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useSyncExternalStore } from "react";
 
 const ParcelEditor = lazy(async () => {
   const [m] = await Promise.all([
@@ -11,10 +11,16 @@ const ParcelEditor = lazy(async () => {
   return { default: m.ParcelEditor };
 });
 
+const subscribeNever = () => () => {};
+
 export function ClientParcelEditor(props: ParcelEditorProps & { fallback: string }) {
   const { fallback, ...editorProps } = props;
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  // false during the server render and hydration, true in the browser afterwards.
+  const mounted = useSyncExternalStore(
+    subscribeNever,
+    () => true,
+    () => false,
+  );
   const placeholder = <p className="editor-placeholder">{fallback}</p>;
   if (!mounted) return placeholder;
   return (

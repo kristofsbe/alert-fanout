@@ -22,6 +22,15 @@ export default defineConfig({
   oxc: { jsx: { runtime: "automatic" } },
   // parcel-editor loads MapLibre's worker with `?worker&url`; pre-bundling breaks that import.
   optimizeDeps: { exclude: ["maplibre-gl"] },
+  build: {
+    rolldownOptions: {
+      // TanStack Router marks its modules "use client"; bundling for the browser drops that, as
+      // intended (no React Server Components here).
+      onwarn(warning, warn) {
+        if (warning.code !== "MODULE_LEVEL_DIRECTIVE") warn(warning);
+      },
+    },
+  },
   server: { proxy },
   preview: { proxy },
 });

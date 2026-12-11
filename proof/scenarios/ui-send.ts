@@ -48,7 +48,8 @@ const SETTLE_TIMEOUT_MS = 180_000;
 const UI_TIMEOUT_MS = 20_000;
 const root = resolve(import.meta.dirname, "../..");
 const uiDir = join(root, "app", "ui");
-const vp = join(root, "node_modules", "vite-plus", "bin", "vp");
+/** Vite itself (the build vite-plus ships), so the UI server is one process, killed by its PID. */
+const vite = join(uiDir, "node_modules", "vite", "dist", "vite", "bin", "vite.js");
 
 // Two parcels in EPSG:3812 metres, typed into the editor: A (4 x 5 km) and B (3 x 3 km) east of
 // it, sharing the lower 3 km of A's east side. The area is their union: one polygon.
@@ -82,15 +83,15 @@ const CHAOS: Record<Channel, Partial<ChaosConfig>> = {
   push: { ...CALM, latencyMs: { min: 2, max: 10 } },
 };
 
-/** Runs `vp <args>` in app/ui; output into <outDir>/<name>.log. */
-function startVp(
+/** Runs `vite <args>` in app/ui; output into <outDir>/<name>.log. */
+function startVite(
   ctx: ScenarioContext,
   name: string,
   args: string[],
   env: Record<string, string>,
 ): ChildProcess {
   const log = createWriteStream(join(ctx.outDir, `${name}.log`));
-  const child = spawn(process.execPath, [vp, ...args], {
+  const child = spawn(process.execPath, [vite, ...args], {
     cwd: uiDir,
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
@@ -210,13 +211,13 @@ export default defineScenario({
     }
 
     // The UI: production build, served by `vite preview` with /api proxied to the API.
-    const build = startVp(ctx, "ui-build", ["build"], {});
+    const build = startVite(ctx, "ui-build", ["build"], {});
     const buildCode = await ctx.time("ui-build", () => exited(build));
-    ctx.assert("the UI builds (vp build in app/ui)", buildCode === 0, { exitCode: buildCode });
+    ctx.assert("the UI builds (vite build in app/ui)", buildCode === 0, { exitCode: buildCode });
     if (buildCode !== 0) return;
     const uiPort = await ctx.freePort();
     const uiBase = `http://127.0.0.1:${uiPort}`;
-    startVp(
+    startVite(
       ctx,
       "ui",
       ["preview", "--host", "127.0.0.1", "--port", String(uiPort), "--strictPort"],

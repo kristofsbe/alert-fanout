@@ -1,7 +1,7 @@
 // draft: needs Gemini pass
 // Alert page: live per-channel counters from the SSE stream, and who could not be reached.
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertProgress,
   UnreachablePage,
@@ -166,44 +166,46 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
   const headingId = useId();
   /** `after` cursor of every page up to the current one. */
   const [cursors, setCursors] = useState<number[]>([0]);
-  const [page, setPage] = useState<UnreachablePage | undefined>();
-  /** The `after` cursor the shown page was loaded for. */
-  const [loadedFor, setLoadedFor] = useState<number | undefined>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | undefined>();
+  /** Bumped by Refresh. */
+  const [nonce, setNonce] = useState(0);
+  /** The last answer, with the cursor and refresh token it was loaded for. */
+  const [result, setResult] = useState<
+    { for: number; token: string; page: UnreachablePage | undefined; error?: string } | undefined
+  >();
   const after = cursors.at(-1) ?? 0;
-
-  const load = useCallback(
-    async (from: number) => {
-      setLoading(true);
-      try {
-        const res = await api().alerts[":id"].unreachable.$get({
-          param: { id: alertId },
-          query: { after: String(from), limit: String(PAGE_SIZE) },
-        });
-        if (res.status !== 200) {
-          setError((await problemOf(res)).error);
-          return;
-        }
-        setPage(UnreachablePage.parse(await res.json()));
-        setLoadedFor(from);
-        setError(undefined);
-      } catch (e) {
-        setError(`The API could not be reached: ${String(e)}`);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [alertId],
-  );
+  const token = `${refreshKey}:${nonce}`;
+  const loading = result === undefined || result.for !== after || result.token !== token;
+  const page = result?.page;
+  const error = result?.error;
 
   useEffect(() => {
-    void load(after);
-  }, [load, after, refreshKey]);
+    let current = true;
+    const done = (r: { page: UnreachablePage } | { error: string }) => {
+      if (!current) return;
+      setResult((prev) =>
+        "page" in r
+          ? { for: after, token, page: r.page }
+          : { for: after, token, page: prev?.page, error: r.error },
+      );
+    };
+    api()
+      .alerts[":id"].unreachable.$get({
+        param: { id: alertId },
+        query: { after: String(after), limit: String(PAGE_SIZE) },
+      })
+      .then(async (res) => {
+        if (res.status === 200) done({ page: UnreachablePage.parse(await res.json()) });
+        else done({ error: (await problemOf(res)).error });
+      })
+      .catch((e: unknown) => done({ error: `The API could not be reached: ${String(e)}` }));
+    return () => {
+      current = false;
+    };
+  }, [alertId, after, token]);
 
   const refresh = () => {
-    if (cursors.length === 1) void load(0);
-    else setCursors([0]);
+    setCursors([0]);
+    setNonce((n) => n + 1);
   };
   const nextAfter = page?.nextAfter ?? null;
   return (
@@ -212,7 +214,7 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
       aria-labelledby={headingId}
       aria-busy={loading}
       data-cursor={after}
-      data-loaded-for={loadedFor}
+      data-loaded-for={result?.for}
     >
       <h2 id={headingId}>Could not be reached</h2>
       <p className="hint">

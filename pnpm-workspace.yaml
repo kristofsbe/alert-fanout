@@ -1,3 +1,6 @@
+packages:
+  # The operator UI (TanStack Start + parcel-editor) has its own dependencies.
+  - app/ui
 allowBuilds:
   "@ast-grep/cli": true
   # Optional native speedups of testcontainers' SSH/protobuf deps; not needed.
@@ -7,3 +10,4 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - "@types/node@26.6.12"
   - hono@5.0.1
+  - maplibre-gl@6.22.0

@@ -6,6 +6,8 @@ const generated = [
   "lint/canaries/**",
   "lint/rule-tests/**",
   ".tools/**",
+  // Written by the TanStack Router plugin on every UI dev/build run.
+  "app/ui/src/routeTree.gen.ts",
 ];
 
 export default defineConfig({
@@ -48,6 +50,8 @@ export default defineConfig({
         command: [
           "vp check --deny-warnings",
           "tsc -p tsconfig.json",
+          // The operator UI: DOM + JSX, bundler resolution (its own tsconfig).
+          "tsc -p app/ui/tsconfig.json",
           "vp test run --project unit",
           "node lint/check.ts",
           "node spec/check.ts",

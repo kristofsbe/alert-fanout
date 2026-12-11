@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   type FoundResult,
   type PackInput,
+  type PackSummary,
   REQUIRED_ARTIFACTS,
   REQUIRED_REPORTS,
   selectPack,
@@ -10,7 +11,10 @@ import {
 const SHA = "a".repeat(40);
 const INVENTORY = ["alert-send", "stack-up", "ui-send"];
 
-function result(scenario: string, over: Partial<FoundResult["summary"]> = {}): FoundResult {
+/** Overrides may set a field to undefined, as a hand-edited summary.json could. */
+type Over = { [K in keyof PackSummary]?: PackSummary[K] | undefined };
+
+function result(scenario: string, over: Over = {}): FoundResult {
   const files = (REQUIRED_ARTIFACTS[scenario] ?? []).map((w) =>
     typeof w === "string" ? w : "ledger-sms.json",
   );
@@ -28,7 +32,7 @@ function result(scenario: string, over: Partial<FoundResult["summary"]> = {}): F
       durationMs: 10,
       assertions: [{ name: "x", ok: true }],
       ...over,
-    },
+    } as PackSummary,
   };
 }
 

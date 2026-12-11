@@ -1,10 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import {
-  AlertDetail,
-  RESIDENTS_LIMIT_MAX,
-  ResidentsPage,
-  ResidentsQuery,
-} from "./alerts.ts";
+import { AlertDetail, RESIDENTS_LIMIT_MAX, ResidentsPage, ResidentsQuery } from "./alerts.ts";
 
 describe("GET /residents query", () => {
   test("bbox is west,south,east,north in degrees; limit defaults to the cap", () => {

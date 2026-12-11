@@ -10,6 +10,7 @@ import {
 import { api, problemOf } from "../api.ts";
 import { unionArea, type AreaMultiPolygon } from "../area.ts";
 import { ClientParcelEditor } from "../components/ClientParcelEditor.tsx";
+import { ResidentMap } from "../components/ResidentMap.tsx";
 import { CHANNELS, CHANNEL_LABEL } from "../labels.ts";
 
 export const Route = createFileRoute("/")({
@@ -137,6 +138,12 @@ function NewAlert() {
             {errorFor("area")}
           </p>
         )}
+        <ResidentMap
+          area={area.ok ? area.area : undefined}
+          center={TOWN_CENTER}
+          zoom={12.5}
+          label="Map of synthetic residents and the affected area"
+        />
       </section>
 
       {/* The editor stays outside the form: Enter in its coordinate fields must not send. */}

@@ -175,3 +175,12 @@ td {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.resident-map {
+  margin-top: 1rem;
+}
+.resident-map-canvas {
+  height: 22rem;
+  border: 1px solid #c8c8c8;
+  border-radius: 4px;
+}

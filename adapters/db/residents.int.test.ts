@@ -56,9 +56,7 @@ describe("residentsInBbox", () => {
     };
     const got = await residentsInBbox(db.app, town, 25);
     expect(got.map((g) => g.id)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
-    expect(await residentsInBbox(db.app, { west: 0, south: 0, east: 1, north: 1 }, 10)).toEqual(
-      [],
-    );
+    expect(await residentsInBbox(db.app, { west: 0, south: 0, east: 1, north: 1 }, 10)).toEqual([]);
   });
 });
 

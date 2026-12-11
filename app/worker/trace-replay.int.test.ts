@@ -50,13 +50,15 @@ type Model = {
 };
 
 /** One delivery key, as the model's `k`: the real system under the model's actions. */
+let harnesses = 0;
 async function harness(mode: ProviderMode) {
   const { deliveryIds } = await alertWithDeliveries(db, { mode, maxAttempts: 3 });
   const id = deliveryIds[0]!;
   const provider = createFakeProvider({
     channel: "sms",
     mode,
-    seed: 7,
+    // Receipt ids derive from the seed; one database for all traces, so a seed per trace.
+    seed: ++harnesses,
     chaos: { terminalFailed: 0, noReceipt: 0, receiptDelayMs: { min: 0, max: 0 } },
     sleep: () => Promise.resolve(),
   });

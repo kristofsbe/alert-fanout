@@ -3,8 +3,6 @@
 // per channel (sms and push keyed, email unkeyed) with light chaos (429, 503, 500 after accept,
 // hung responses, duplicate and reordered receipts). After the system settles, the database is
 // checked against the providers' ledgers (the oracle) and an independent PostGIS selection.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { hc } from "hono/client";
 import { createDb } from "../../adapters/db/client.ts";
 import { migrate } from "../../adapters/db/migrate.ts";
@@ -16,18 +14,18 @@ import {
   UnreachablePage,
   type Channel,
   type CreateAlertRequest,
-  type ProgressCounts,
 } from "../../contracts/alerts.ts";
-import {
+import type {
+  ChaosConfig,
   Ledger,
-  type ChaosConfig,
-  type LedgerAcceptance,
-  type ProviderMode,
+  LedgerAcceptance,
+  ProviderMode,
 } from "../../contracts/fake-provider.ts";
 import { deliveryKey } from "../../core/key.ts";
 import { composeUp } from "../lib/compose.ts";
 import { killPid, startNode, waitForHttp, type Started } from "../lib/process.ts";
 import { defineScenario, type ScenarioContext } from "../lib/scenario.ts";
+import { countBy, entry, pause, readLedger, recount, sameJson, waitForLog } from "../lib/stack.ts";
 
 const RESIDENTS = 2000;
 /** Fixed: the town is the same on every run; the providers' chaos follows the run seed. */
@@ -70,19 +68,6 @@ const CHAOS: Partial<ChaosConfig> = {
   reorderReceipts: 0.2,
   receiptDelayMs: { min: 0, max: 300 },
 };
-
-const entry = (role: string) => resolve(import.meta.dirname, `../../app/${role}/main.ts`);
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForLog(p: Started, pattern: RegExp, timeoutMs = 30_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (pattern.test(readFileSync(p.logPath, "utf8"))) return;
-    if (p.child.exitCode !== null) throw new Error(`${p.logPath}: exited ${p.child.exitCode}`);
-    await pause(100);
-  }
-  throw new Error(`${p.logPath}: no ${String(pattern)} within ${timeoutMs} ms`);
-}
 
 /** Collects `progress` events from the SSE endpoint until aborted. */
 function followProgress(url: string) {
@@ -128,35 +113,6 @@ type DeliveryRow = {
   outcome_state: "sent" | "delivered" | "failed" | null;
 };
 
-function recount(rows: DeliveryRow[]): ProgressCounts {
-  const c: ProgressCounts = {
-    total: rows.length,
-    queued: 0,
-    sending: 0,
-    accepted: 0,
-    failed: 0,
-    unknown: 0,
-    outcomeSent: 0,
-    outcomeDelivered: 0,
-    outcomeFailed: 0,
-  };
-  for (const r of rows) {
-    c[r.attempt_state] += 1;
-    if (r.outcome_state === "sent") c.outcomeSent += 1;
-    if (r.outcome_state === "delivered") c.outcomeDelivered += 1;
-    if (r.outcome_state === "failed") c.outcomeFailed += 1;
-  }
-  return c;
-}
-
-const countBy = <T>(items: readonly T[], f: (t: T) => string): Record<string, number> => {
-  const out: Record<string, number> = {};
-  for (const i of items) out[f(i)] = (out[f(i)] ?? 0) + 1;
-  return out;
-};
-
-const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-
 async function startProviders(ctx: ScenarioContext, apiBase: string) {
   const providers = {} as Record<Channel, { base: string; proc: Started }>;
   for (const ch of CHANNELS) {
@@ -173,10 +129,6 @@ async function startProviders(ctx: ScenarioContext, apiBase: string) {
   }
   for (const ch of CHANNELS) await waitForHttp(`${providers[ch].base}/v1/health`);
   return providers;
-}
-
-async function readLedger(base: string): Promise<Ledger> {
-  return Ledger.parse(await (await fetch(`${base}/v1/ledger`)).json());
 }
 
 export default defineScenario({

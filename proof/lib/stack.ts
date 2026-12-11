@@ -222,7 +222,9 @@ export async function readDeliveries(owner: Db, alertId: string): Promise<Delive
   }));
 }
 
-export function recount(rows: DeliveryRow[]): ProgressCounts {
+export function recount(
+  rows: readonly Pick<DeliveryRow, "attempt_state" | "outcome_state">[],
+): ProgressCounts {
   const c: ProgressCounts = {
     total: rows.length,
     queued: 0,

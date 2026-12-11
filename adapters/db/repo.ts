@@ -452,13 +452,14 @@ export type UnreachableDelivery = {
   residentId: number;
   address: string;
   channel: Channel;
-  attemptState: "failed" | "unknown";
+  attemptState: AttemptState;
   attemptNo: number;
   outcomeState: OutcomeState | null;
 };
 
 /**
- * Deliveries of an alert that ended `failed` or `unknown`, by delivery id, after `afterId`.
+ * Deliveries of an alert that did not reach the resident, by delivery id, after `afterId`: the
+ * attempt ended `failed` or `unknown`, or the provider accepted it and its receipt says `failed`.
  * An `unknown` one can still turn `accepted` when a receipt arrives.
  */
 export async function listUnreachable(
@@ -471,14 +472,15 @@ export async function listUnreachable(
       resident_id: number;
       address: string;
       channel: Channel;
-      attempt_state: "failed" | "unknown";
+      attempt_state: AttemptState;
       attempt_no: number;
       outcome_state: OutcomeState | null;
     }[]
   >`
     select d.id, d.resident_id, r.address, d.channel, d.attempt_state, d.attempt_no, d.outcome_state
       from deliveries d join residents r on r.id = d.resident_id
-     where d.alert_id = ${p.alertId} and d.attempt_state in ('failed', 'unknown')
+     where d.alert_id = ${p.alertId}
+       and (d.attempt_state in ('failed', 'unknown') or d.outcome_state = 'failed')
        and d.id > ${p.afterId}
      order by d.id
      limit ${p.limit}`;

@@ -9,6 +9,7 @@ import {
   claimBatchDeliveries,
   claimBatches,
   claimDelivery,
+  listUnreachable,
   markBatchPublished,
   readDelivery,
   reapExpiredLeases,
@@ -515,6 +516,51 @@ describe("receipts", () => {
     await receipt(d, "sent");
     await rec(d, 1, "accepted", { providerMessageId: "pm-from-202" });
     expect((await readDelivery(db.app, d.id))!.providerMessageId).toBe("pm-from-202");
+  });
+});
+
+describe("unreachable list", () => {
+  const listed = async (d: D) =>
+    (await listUnreachable(db.app, { alertId: d.alertId, afterId: 0, limit: 10 })).map((u) => ({
+      id: u.deliveryId,
+      attemptState: u.attemptState,
+      outcomeState: u.outcomeState,
+    }));
+
+  test("lists a provider-accepted delivery whose terminal receipt is failed", async () => {
+    const d = await fresh();
+    await claim(d);
+    await rec(d, 1, "accepted", { providerMessageId: `pm-${d.id}` });
+    expect(await listed(d)).toEqual([]);
+    expect(await receipt(d, "failed")).toBe("applied");
+    expect(await listed(d)).toEqual([
+      { id: d.id, attemptState: "accepted", outcomeState: "failed" },
+    ]);
+  });
+
+  test("lists a failed receipt that arrives before the worker records accepted", async () => {
+    const d = await fresh();
+    await claim(d);
+    expect(await receipt(d, "failed")).toBe("applied");
+    expect(await listed(d)).toEqual([
+      { id: d.id, attemptState: "sending", outcomeState: "failed" },
+    ]);
+  });
+
+  test("lists failed and unknown attempts, not delivered or sent ones", async () => {
+    const failed = await fresh();
+    await claim(failed);
+    await rec(failed, 1, "failed");
+    expect(await listed(failed)).toEqual([
+      { id: failed.id, attemptState: "failed", outcomeState: null },
+    ]);
+    const delivered = await fresh();
+    await claim(delivered);
+    await rec(delivered, 1, "accepted", { providerMessageId: `pm-${delivered.id}` });
+    expect(await receipt(delivered, "sent")).toBe("applied");
+    expect(await listed(delivered)).toEqual([]);
+    expect(await receipt(delivered, "delivered")).toBe("applied");
+    expect(await listed(delivered)).toEqual([]);
   });
 });
 

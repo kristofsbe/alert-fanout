@@ -81,7 +81,10 @@ export const AlertProgress = z.strictObject({
 });
 export type AlertProgress = z.infer<typeof AlertProgress>;
 
-/** GET /alerts/:id/unreachable: deliveries that ended `failed` or `unknown`, by delivery id. */
+/**
+ * GET /alerts/:id/unreachable, by delivery id: deliveries whose attempt ended `failed` or
+ * `unknown`, and deliveries whose receipt says `failed` (whatever the attempt state).
+ */
 export const UnreachablePage = z.strictObject({
   items: z.array(
     z.strictObject({
@@ -89,7 +92,7 @@ export const UnreachablePage = z.strictObject({
       residentId: z.number().int().positive(),
       address: z.string(),
       channel: Channel,
-      attemptState: z.enum(["failed", "unknown"]),
+      attemptState: z.enum(["queued", "sending", "accepted", "failed", "unknown"]),
       attemptNo: z.number().int().positive(),
       outcomeState: z.enum(["sent", "delivered", "failed"]).nullable(),
     }),

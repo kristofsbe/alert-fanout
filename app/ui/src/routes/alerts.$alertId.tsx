@@ -89,7 +89,11 @@ function AlertPage() {
       {/* Reload the list whenever the number of failed or unknown deliveries changes. */}
       <Unreachable
         alertId={alertId}
-        refreshKey={progress ? progress.totals.failed + progress.totals.unknown : 0}
+        refreshKey={
+          progress
+            ? `${progress.totals.failed}:${progress.totals.unknown}:${progress.totals.outcomeFailed}`
+            : ""
+        }
       />
     </div>
   );
@@ -162,7 +166,8 @@ function Counters({ progress }: { progress: AlertProgress }) {
   );
 }
 
-function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: number }) {
+/** `refreshKey` changes whenever failed, unknown or failed-receipt counts change. */
+function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: string }) {
   const headingId = useId();
   /** `after` cursor of every page up to the current one. */
   const [cursors, setCursors] = useState<number[]>([0]);
@@ -218,7 +223,8 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
     >
       <h2 id={headingId}>Unreachable deliveries</h2>
       <p className="hint">
-        Deliveries that failed or remain unknown after the final attempt ({PAGE_SIZE} per page).
+        Deliveries that failed, remain unknown after the final attempt, or got a failed receipt from
+        the provider ({PAGE_SIZE} per page).
       </p>
       {error && (
         <p className="problem" role="alert">
@@ -272,7 +278,9 @@ function Unreachable({ alertId, refreshKey }: { alertId: string; refreshKey: num
                   <td data-field="channel">{i.channel}</td>
                   <td data-field="attemptState">{i.attemptState}</td>
                   <td>{i.attemptNo}</td>
-                  <td data-field="outcomeState">{i.outcomeState ?? "none"}</td>
+                  <td data-field="outcomeState" data-value={i.outcomeState ?? undefined}>
+                    {i.outcomeState ?? "none"}
+                  </td>
                 </tr>
               ))}
             </tbody>

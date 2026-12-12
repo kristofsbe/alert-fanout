@@ -185,9 +185,9 @@ function Counters({ progress }: { progress: AlertProgress }) {
       <div className="table-wrap">
         <table className="counters">
           <caption>
-            Attempt states (left) and provider receipt outcomes (right). &ldquo;Unknown&rdquo; means
-            the provider may have accepted the message without confirming it; only a delivery
-            receipt resolves it.
+            Attempts are on the left and delivery receipts on the right. &ldquo;Unknown&rdquo; means
+            the provider may have accepted the message. A late confirmation or receipt can resolve
+            it.
           </caption>
           <thead>
             <tr>

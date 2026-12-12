@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="618" viewBox="0 0 1100 618" role="img" aria-labelledby="heading summary">
+  <title id="heading">Sending an alert and tracking its outcome</title>
+  <desc id="summary">The API saves the alert. PostGIS selects recipients. A dispatcher publishes batches to RabbitMQ. Workers share quotas through Valkey and call providers. Receipts return through the API and a queue. Their outcomes feed the live counters.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M1 1L7 4L1 7" fill="none" stroke="#214fa0" stroke-width="1.5"/></marker>
+  </defs>
+  <rect width="1100" height="618" fill="#f5f8fa" rx="14"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#132b3a">
+    <text x="36" y="44" text-anchor="start" font-size="21" font-weight="700" fill="#214fa0">1   Send the alert</text>
+    <rect x="38" y="79" width="292" height="110" rx="10" stroke="#becfd9" stroke-width="2" fill="white"/>
+    <text x="184" y="128" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">Operator and API</text>
+    <text x="184" y="162" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Save area and message</text>
+    <rect x="404" y="79" width="292" height="110" rx="10" stroke="#214fa0" stroke-width="2" fill="#e3edff"/>
+    <text x="550" y="128" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">PostgreSQL + PostGIS</text>
+    <text x="550" y="162" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Deliveries and outbox</text>
+    <rect x="770" y="79" width="292" height="110" rx="10" stroke="#becfd9" stroke-width="2" fill="white"/>
+    <text x="916" y="128" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">Dispatcher</text>
+    <text x="916" y="162" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Publish to RabbitMQ</text>
+    <path d="M332 134H396" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <path d="M698 134H762" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <path d="M916 191V258" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <text x="892" y="232" text-anchor="end" font-size="19" font-weight="400" fill="#214fa0">Batches</text>
+    <rect x="770" y="266" width="292" height="110" rx="10" stroke="#becfd9" stroke-width="2" fill="white"/>
+    <text x="916" y="315" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">Channel workers</text>
+    <text x="916" y="349" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Share limits via Valkey</text>
+    <rect x="404" y="266" width="292" height="110" rx="10" stroke="#214fa0" stroke-width="2" fill="#e3edff"/>
+    <text x="550" y="315" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">Providers</text>
+    <text x="550" y="349" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">SMS, email and push</text>
+    <path d="M768 321H704" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <rect x="38" y="266" width="292" height="110" rx="10" stroke="#becfd9" stroke-width="2" fill="white"/>
+    <text x="184" y="315" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">Receipt endpoint</text>
+    <text x="184" y="349" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Queue each receipt</text>
+    <path d="M402 321H338" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <path d="M184 378V456" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <text x="214" y="428" text-anchor="start" font-size="21" font-weight="700" fill="#214fa0">2   Track the outcome</text>
+    <rect x="38" y="464" width="292" height="110" rx="10" stroke="#becfd9" stroke-width="2" fill="white"/>
+    <text x="184" y="513" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">Receipt consumer</text>
+    <text x="184" y="547" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Ignore stale updates</text>
+    <rect x="404" y="464" width="292" height="110" rx="10" stroke="#214fa0" stroke-width="2" fill="#e3edff"/>
+    <text x="550" y="513" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">PostgreSQL</text>
+    <text x="550" y="547" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Update outcome and totals</text>
+    <rect x="770" y="464" width="292" height="110" rx="10" stroke="#becfd9" stroke-width="2" fill="white"/>
+    <text x="916" y="513" text-anchor="middle" font-size="24" font-weight="700" fill="#132b3a">Operator screen</text>
+    <text x="916" y="547" text-anchor="middle" font-size="20" font-weight="400" fill="#3e5666">Live counts via the API</text>
+    <path d="M332 519H396" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <path d="M698 519H762" fill="none" stroke="#214fa0" stroke-width="3" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  </g>
+</svg>

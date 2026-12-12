@@ -1,159 +1,81 @@
-# alert-fanout
+# Alert Fanout
 
-An area-based alerting service that notifies synthetic residents registered inside a drawn polygon by SMS, email, and push.
+A city operator in Mechelen needs to warn residents near a gas leak. The operator draws the affected streets on a map, sends one warning across SMS, email and push, then checks which deliveries need follow-up.
 
-![alert-fanout animated walkthrough: synthetic Mechelen area fan-out, outbox-to-provider pipeline with Valkey rate limits, SIGKILL crash and receipt-chaos recovery, and v0.1.0 proof numbers](docs/media/demo.gif)
+The demo uses synthetic residents and simulated providers. No real messages leave the system.
 
-[Watch as MP4 (30 fps)](docs/media/demo.mp4) · Run the full local stack yourself with `vp run demo` (see [Quick start](#quick-start)).
+![The operator selects an area in Mechelen, sends a warning, watches progress across three channels and reviews failed deliveries.](docs/media/demo.gif)
 
-**Claim:** at most one provider acceptance per delivery key `(alert, resident, channel)` — even when workers or the outbox dispatcher crash at the worst moment — whenever the provider deduplicates on an idempotency key (`keyed` mode). When a provider does not deduplicate (`unkeyed` mode), an uncertain send is never blindly retried; it stays visible as `unknown` until a delivery receipt resolves it.
+[Watch the 24-second walkthrough](docs/media/demo.mp4) · [View a still](docs/media/overview.png) · [Run the demo](#run-the-demo)
 
-## Key numbers
+The recording shows **2,183 deliveries**. A resident who signed up for SMS and email counts twice. Even when all the progress bars reach 100%, receipts can still arrive.
 
-- **0 duplicate provider acceptances** per delivery key across every proof scenario, including `SIGKILL` crashes in workers and the dispatcher.
-- **10 proof scenarios** covering end-to-end fan-out (with one OpenTelemetry trace per alert), worker crashes, dispatcher crashes, receipt chaos, operator UI, API validation, fake-provider contract, provider mode safety, local stack, and local benchmarking.
-- **315 unit tests** (including 21 pure `fast-check` properties at 10,000 runs each), **92 integration tests** against real containers, and **20,000 simulated Quint runs** per provider mode.
-- **1,375 deliveries** to 782 synthetic residents (border resident included) in `alert-send`; **35,422 deliveries** to 20,000 residents with 0 duplicates in `bench-local`.
+Look at the first SMS in the final screen. Its status is **accepted**, but its receipt says **failed**. The provider took the message and later reported that it could not deliver it.
 
-## Reviewer checklist
+## From map to message
 
-- [ ] Read the delivery claim and protocol rules: [docs/design.md](docs/design.md) and [spec/delivery.qnt](spec/delivery.qnt).
-- [ ] Inspect database-enforced monotonic transitions: [0002_schema.sql](adapters/db/migrations/0002_schema.sql) and [0003_attempts_receipts.sql](adapters/db/migrations/0003_attempts_receipts.sql).
-- [ ] Review crash and chaos proofs against independent provider ledgers: [crash-worker.ts](proof/scenarios/crash-worker.ts), [crash-dispatcher.ts](proof/scenarios/crash-dispatcher.ts), and [receipt-chaos.ts](proof/scenarios/receipt-chaos.ts).
-- [ ] Check the proof results and verification layers: [docs/proof.md](docs/proof.md).
-- [ ] Check architecture trade-offs and recorded engineering decisions: [docs/decisions.md](docs/decisions.md).
-- [ ] Run the full static and test gate locally (`vp run verify`), then run the proof scenarios (`vp run proof --all --seed 1`).
+![The API stores an alert in PostgreSQL. PostGIS selects addresses. A dispatcher publishes batches to RabbitMQ. Workers share quotas through Valkey. Provider receipts update the operator’s view.](docs/media/architecture.svg)
 
-## Claims and proof
+1. **Select addresses.** The React app [joins adjacent shapes](app/ui/src/area.ts) drawn in [Parcel Editor](https://github.com/kristofsbe/parcel-editor). The [Hono API](app/api/app.ts) on Node.js saves the alert and a background job together, then returns `202`. [PostGIS selects addresses](adapters/db/migrations/0004_fanout_outbox.sql) inside the area or on its boundary. The job honours each resident’s channel preferences.
+2. **Queue the work.** For each group of residents, PostgreSQL saves the deliveries and the list of batches to publish in one transaction. This list is the outbox. The [dispatcher](app/dispatcher/main.ts) marks a batch published only after RabbitMQ confirms it. If the dispatcher crashes in between, the same batch can appear twice.
+3. **Send and reconcile.** [Workers](app/worker/batch.ts) share a rate limit per channel through Valkey. A worker claims one queued delivery just before sending it. A repeated batch skips deliveries that another worker already claimed or completed. The API streams updated counts to the browser via server-sent events as workers report attempts and providers return receipts.
 
-Every invariant below is enforced in code or SQL and checked by automated tests or end-to-end proof scenarios. Full scenario results and verification counts are in [docs/proof.md](docs/proof.md). Each release, starting with `v0.1.0`, attaches a `proof-pack.zip` built by [.github/workflows/release.yml](.github/workflows/release.yml) on the [releases page](https://github.com/kristofsbe/alert-fanout/releases).
+### What if the provider accepted a message just before the worker crashed?
 
-| Invariant                                                   | Enforced by                                                                   | File                                                                                                | Proof                           |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------- |
-| One delivery per alert, resident, and channel               | Database `UNIQUE` constraint + `ON CONFLICT DO NOTHING`                       | [0002_schema.sql](adapters/db/migrations/0002_schema.sql)                                           | `vp run test:int`               |
-| Attempt and outcome states only move forward                | SQL transition functions; `af_app` has no direct `UPDATE` on state columns    | [0003_attempts_receipts.sql](adapters/db/migrations/0003_attempts_receipts.sql)                     | `vp run test:int`               |
-| State transitions are exhaustive                            | Discriminated unions with compile-time `never` checks                         | [core/attempt.ts](core/attempt.ts), [core/outcome.ts](core/outcome.ts)                              | `vp test run --project unit`    |
-| Every provider call carries a delivery key                  | Branded `DeliveryIdempotencyKey`; ast-grep rule bans raw `fetch` in workers   | [core/key.ts](core/key.ts), [002-workers-no-raw-fetch.yml](lint/rules/002-workers-no-raw-fetch.yml) | `vp run verify`                 |
-| Outbox batches are never lost on crash                      | Leased outbox claims, publisher confirms with `mandatory`, ack after DB write | [app/dispatcher/main.ts](app/dispatcher/main.ts), [app/worker/main.ts](app/worker/main.ts)          | `vp run proof crash-dispatcher` |
-| At most one acceptance per key under crashes and redelivery | Quint model, reference-model properties, failpoint `SIGKILL` scenarios        | [spec/delivery.qnt](spec/delivery.qnt), [core/model.ts](core/model.ts)                              | `vp run proof crash-worker`     |
-| Receipts converge to provider truth                         | Idempotent, sequence-ordered `apply_receipt` function                         | [0003_attempts_receipts.sql](adapters/db/migrations/0003_attempts_receipts.sql)                     | `vp run proof receipt-chaos`    |
-| Residents on the polygon border are included                | PostGIS `ST_Covers` on EPSG:4326 geometry                                     | [0004_fanout_outbox.sql](adapters/db/migrations/0004_fanout_outbox.sql)                             | `vp run proof alert-send`       |
+The database might still say `sending`. Once the worker’s lease expires, the decision depends on the provider contract.
 
-## Quick start
+| Provider in the demo | Recovery                                                                                                                          |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| SMS and push         | Retry with the same key while attempts remain. The provider recognises the key and returns its original acceptance.               |
+| Email                | The provider accepts repeats. Leave the send as `unknown` and show it to the operator. A receipt can still confirm what happened. |
 
-Prerequisites: Node 26.15.0 (`.node-version`), Vite+ (`vp`), and Docker (required for integration tests and proof scenarios).
+The key identifies **one alert, one resident and one channel**. A provider that retains and deduplicates these keys accepts a message at most once per key. A separate submission creates a new alert. The [protocol](docs/design.md) covers timeouts, expired leases and delayed receipts.
+
+## Run the demo
+
+Use Node.js 26.15.0, [Vite+](https://viteplus.dev/) and Docker with Compose. Run these commands from the repository root.
 
 ```sh
 vp install
-vp run verify
-```
-
-To run the whole system on this machine with 5,000 synthetic residents (Docker required; the command prints the UI URL and stops every process and container on Ctrl-C):
-
-```sh
 vp run demo
 ```
 
-The map uses the OpenFreeMap basemap; `vp run demo --blank` keeps an offline blank style.
+Open the web address printed in the terminal. Select **Draw a parcel**, click around a few streets and choose **Finish parcel**. Check the shaded area on the resident map, enter a title and message, then choose **Send alert**. Compare **Delivery progress by channel** with **Unreachable deliveries**. The demo seeds 5,000 residents and deliberately simulates some failures.
 
-To build and preview the operator UI on `http://localhost:4173` against a running local API on `http://127.0.0.1:3000`:
+The street map uses [OpenFreeMap](https://openfreemap.org/), [OpenMapTiles](https://openmaptiles.org/) and [OpenStreetMap data](https://www.openstreetmap.org/copyright). Use `vp run demo --blank` to skip external map requests. Press Ctrl+C to stop the processes and remove the demo containers and volumes.
+
+## How to verify the behaviour
+
+The [worker crash test](proof/scenarios/crash-worker.ts) kills the process after the provider accepts a message but before the worker records it. The SMS provider’s log shows two attempts and one acceptance. When a provider has no deduplication and sends no receipt, that delivery stays visible as unresolved.
+
+| Question                                      | Implementation                                                            | Check                                                                           |
+| --------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Can a batch be published twice safely?        | [Outbox and dispatch](adapters/db/migrations/0004_fanout_outbox.sql)      | [Kill the dispatcher after confirmation](proof/scenarios/crash-dispatcher.ts)   |
+| Can an old receipt undo a later result?       | [Database transitions](adapters/db/migrations/0003_attempts_receipts.sql) | [Duplicate and reorder receipts](proof/scenarios/receipt-chaos.ts)              |
+| Do the counters match the underlying records? | [Progress calculations](app/ui/src/progress.ts)                           | [Compare Chromium, API, database and provider logs](proof/scenarios/ui-send.ts) |
+
+The [v0.1.0 release archive](https://github.com/kristofsbe/alert-fanout/releases/download/v0.1.0/proof-pack.zip) contains ten scenario reports, test results, a browser recording and an OpenTelemetry trace for one alert. [Test results and method](docs/proof.md) also cover the [Quint model](spec/delivery.qnt) and the [TypeScript rules](core/attempt.ts).
+
+After `vp install`, the full suite runs on Linux x86-64. The browser scenario needs Playwright Chromium.
 
 ```sh
-API_URL=http://127.0.0.1:3000 vp run ui:dev
-```
-
-## Verify it yourself
-
-`vp run verify` runs formatting, type-aware lint (including React hooks and accessibility rules for `app/ui`), TypeScript checks, all 315 unit tests, ast-grep rules and canaries, Quint model simulation, gitleaks secret scanning, workflow linting, and Terraform validation.
-
-Run container-backed integration tests:
-
-```sh
+vp run verify
 vp run test:int
-```
-
-List and run the end-to-end proof scenarios (each starts its own isolated stack from `compose.yaml` on ephemeral ports and writes `proof/out/<sha>/<scenario>/<seed>/summary.json`):
-
-```sh
-vp run proof --list
+vp exec playwright install --with-deps chromium
+vp run proof crash-worker --seed 1
 vp run proof --all --seed 1
 ```
 
-To run a single scenario (for example, the worker crash proof):
+## Local benchmark
 
-```sh
-vp run proof crash-worker --seed 1
-```
+For 20,000 synthetic residents and 35,422 eligible deliveries, the simulated providers accepted 95% within **130.7 seconds**. The configured quotas alone would allow 95% in 42.0 seconds. Doubling the workers and quadrupling the quotas on the same host did not improve throughput.
 
-## Architecture
+The providers recorded **zero duplicate acceptances**. Seven email deliveries still showed `unknown` in the application because confirmation was missing. See the [seed 1 run and measurement method](docs/benchmark.md).
 
-```text
-Operator UI (TanStack Start + ParcelEditor) ──typed hc client──▶ API (Hono 5, Node 26)
-POST /alerts ──tx──▶ alert (frozen area, message, channels) + fan-out job ──▶ 202
-fan-out: INSERT … SELECT … ST_Covers in chunks ──▶ deliveries (UNIQUE) + outbox batches
-dispatcher: leased outbox claims ──confirmed, mandatory publish──▶ RabbitMQ quorum queues (+ DLQ)
-workers: Valkey Lua token bucket ──Idempotency-Key = SHA-256(alert:resident:channel)──▶ providers
-providers ──receipts (late, duplicated, reordered)──▶ API ──▶ receipts queue ──▶ apply_receipt()
-lease reaper: expired sending ──▶ queued retry with same key (keyed) or unknown (unkeyed)
-sharded progress counters updated in the same transaction as each state change ──▶ SSE to UI
-workers: check each provider's live mode (GET /v1/health) against the configured mode; mismatch ──▶ exit, no send
-transient failures: held with backoff, then dead-lettered ──▶ <queue>.dlq ──▶ `node app/redrive/main.ts`
-one OpenTelemetry trace per alert: API ──traceparent──▶ dispatcher ──AMQP headers──▶ worker ──HTTP──▶ provider
-```
+## Deployment scope
 
-Each delivery tracks two separate monotonic states in PostgreSQL:
+This is a local demonstration with one broker. A live service would need operator access controls, authenticated receipt callbacks, a way to prevent accidental resubmission, and [provider-specific checks](docs/fake-provider-contract.md) for retry and key retention rules. The [AWS Terraform](infra/terraform/README.md) has passed validation and mocked tests. It has never been deployed.
 
-- **`attempt` (`record_attempt`):** `queued → sending → accepted | failed | unknown`. A per-delivery `uncertain` flag is set on any ambiguous result or expired lease and never cleared, so a delivery that might have been accepted can never end as `failed`.
-- **`outcome` (`apply_receipt`):** `null → sent → delivered | failed`, driven solely by provider delivery receipts. Duplicate receipt IDs and out-of-order stale receipts are ignored; a receipt arriving for an `unknown` delivery resolves its attempt to `accepted`.
+AI coding agents helped implement and test the service. An early version claimed a whole batch before sending. A crash left untouched emails marked `unknown`. That test led to the [per-delivery claim](adapters/db/migrations/0005_claim_for_send.sql).
 
-## Benchmark
-
-The benchmark driver ([app/bench/main.ts](app/bench/main.ts)) measures time from `POST /alerts` until 95% of eligible deliveries are accepted and compares it against the theoretical minimum imposed by channel rate limits.
-
-In `bench-local` (20,000 synthetic residents, 35,422 eligible deliveries across keyed SMS/push and unkeyed email with light provider chaos): 0 duplicate acceptances, 0 database acceptances missing from a provider ledger, and 7 `unknown` deliveries of 35,422 on local seed 1 (p95 130.7 s against a 42.0 s quota minimum; local runs are stack-bound rather than quota-bound). Full method and numbers are in [docs/benchmark.md](docs/benchmark.md).
-
-All benchmark numbers come from this local run. No cloud benchmark run has been made. The Terraform for an AWS run ([infra/terraform](infra/terraform)) is validated infrastructure code only: `vp run verify` runs `terraform validate` and mocked `terraform test`, and `vp run bench:up --dry-run` prints every command without running it. It has never been applied.
-
-## Limits and tested environment
-
-- **Tested environment:** Node 26.15.0, PostgreSQL 18.6 + PostGIS 3.6.4, RabbitMQ 4.3.8, Valkey 9.1.5 (images pinned by digest in [compose.yaml](compose.yaml)), locally and on GitHub-hosted `ubuntu-latest`.
-- **What is not claimed:**
-  - No exactly-once delivery to a resident's handset.
-  - Unkeyed providers can leave a delivery `unknown` rather than risk sending a duplicate.
-  - Behaviour is proven against contract-bound fake providers ([docs/fake-provider-contract.md](docs/fake-provider-contract.md)), not live carrier APIs.
-  - Single-broker topology.
-- **Known limits:**
-  - The Quint specification is checked by random simulation (20,000 runs per mode), not exhaustive state-space exploration.
-  - Contradictory terminal receipts after the first terminal receipt are logged, not queued for manual investigation.
-  - Local benchmark throughput is bounded by single-host database contention rather than provider quotas.
-- **What a real deployment would add:** a multi-node broker cluster, partitioned `deliveries` tables, real provider adapters with provider-specific contract tests, and alerting on `unknown` rate growth.
-
-## Static checks and corrections ledger
-
-No automated mutation-testing tool runs in this repository. Instead, safety checks include deliberate failing canaries that must be caught by CI: a blind-retry variant in [spec/check.ts](spec/check.ts), two broken protocol variants in [core/model.test.ts](core/model.test.ts), failpoint crash scenarios, and one known-bad canary per architectural lint rule in `lint/canaries/`.
-
-Structural rules enforced by ast-grep during `vp run verify`:
-
-| Rule                                                                                        | Bans                                                                                |
-| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [`001-core-pure-imports`](lint/rules/001-core-pure-imports.yml)                             | Any import in `core/` outside `core/`, `node:crypto`, and test libraries            |
-| [`002-workers-no-raw-fetch`](lint/rules/002-workers-no-raw-fetch.yml)                       | Raw `fetch` in workers so provider calls must go through the keyed provider adapter |
-| [`003-relative-imports-need-extension`](lint/rules/003-relative-imports-need-extension.yml) | Relative imports missing `.ts`/`.tsx`/`.json` extensions, and path aliases          |
-
-## Decisions
-
-- Engineering decisions and ADRs: [docs/decisions.md](docs/decisions.md)
-- Delivery protocol design: [docs/design.md](docs/design.md)
-- Fake-provider contract and oracle rules: [docs/fake-provider-contract.md](docs/fake-provider-contract.md)
-- Proof pack and verification summary: [docs/proof.md](docs/proof.md)
-- Benchmark method and local results: [docs/benchmark.md](docs/benchmark.md)
-
-## How this was built
-
-I built this project with AI coding agents assigned to bounded areas (core domain, database layer, fake provider, broker and quota adapters, workers, operator UI, and infrastructure), paired with a separate verifier agent on each pull request to write adversarial checks.
-
-One real rejected agent change (recorded in PR #15): the first worker implementation leased an entire batch of deliveries up front. Running the `crash-worker` proof scenario showed that killing a worker mid-batch left unsent deliveries in that batch marked `unknown`. That implementation was replaced with per-delivery claims acquired immediately before each provider call (`claim_delivery_for_send`).
-
-## License
-
-MIT
+[Engineering decisions](docs/decisions.md) · [MIT licence](LICENSE)

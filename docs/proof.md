@@ -1,6 +1,6 @@
-# Proof
+# Delivery tests and release evidence
 
-Every delivery claim in this repository is backed by executable checks: a formal protocol model, property-based tests, container-backed integration tests, and end-to-end proof scenarios that kill real processes and compare database state against independent provider ledgers.
+Start with [the worker crash test](../proof/scenarios/crash-worker.ts). The test kills the worker between a simulated provider accepting a send and the database recording the answer. The provider keeps its own log. Counting acceptances there catches duplicates even if the worker records only one success.
 
 ## Proof pack
 
@@ -11,7 +11,7 @@ The release workflow ([.github/workflows/release.yml](../.github/workflows/relea
 
 ## Scenario results
 
-All 10 scenarios passed in one local run of the release steps (the same commands as [release.yml](../.github/workflows/release.yml)) at commit `5312564` with seed `1765400001`. The `v0.1.0` proof pack holds the CI run of the same steps on the tagged commit.
+The table reports one local run at commit `5312564` with seed `1765400001`. All 177 assertions across ten scenarios passed. The release archive contains a separate CI run on the tagged commit. The [benchmark reference run](benchmark.md#local-results) uses seed `1` and has its own timings.
 
 | Scenario           | Assertions | What it verifies                                                                                                                                                                                                                                                                                                           |
 | ------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -24,9 +24,11 @@ All 10 scenarios passed in one local run of the release steps (the same commands
 | `fake-provider`    | 30/30      | Keyed and unkeyed fake-provider contract checks against the ledger and a refusing receipt sink; every chaos category is forced at least once, so the result does not depend on the seed                                                                                                                                    |
 | `mode-safety`      | 10/10      | A keyed worker against an unkeyed provider exits 1 at startup and sends nothing; a provider switched to unkeyed mid-run gets 0 acceptances (412 `mode_mismatch`) and the refused deliveries go back to `queued`; after recovery, one acceptance per key                                                                    |
 | `stack-up`         | 4/4        | Local container versions (PostgreSQL 18.6 with PostGIS 3.6.4, RabbitMQ 4.3.8, Valkey 9.1.5) and ephemeral host ports                                                                                                                                                                                                       |
-| `bench-local`      | 8/8        | 20,000 residents, 35,422 deliveries with light provider chaos: selection matches deliveries, 0 duplicate acceptances in both modes, DB matches ledgers, 7 `unknown`, p95 144.1 s against a 42.0 s quota minimum ([benchmark.md](benchmark.md))                                                                             |
+| `bench-local`      | 8/8        | 20,000 residents, 35,422 deliveries with light provider chaos: selection matches deliveries, 0 duplicate acceptances in both modes, DB matches ledgers, 7 `unknown`, 95% accepted in 144.1 s, with a 42.0 s quota minimum                                                                                                  |
 
 ## Verification layers
+
+These test counts describe the release run. The suite on `main` has since gained retry classification tests.
 
 - **Unit tests:** 315 tests across 30 files (`vp test run --project unit`).
 - **Property-based tests (`fast-check`):**
@@ -36,7 +38,7 @@ All 10 scenarios passed in one local run of the release steps (the same commands
 - **Formal model ([spec/delivery.qnt](../spec/delivery.qnt)):** Quint 0.35 simulation run by [spec/check.ts](../spec/check.ts) during `vp run verify` — 20,000 simulated runs (25 steps, fixed seed 1) for both `keyed` and `unkeyed` modes, plus a known-wrong canary (`unkeyedBlindRetry`) that must violate `atMostOneAcceptance`. Random simulation is used rather than exhaustive model checking.
 - **Integration tests:** 92 tests across 12 files (`vp run test:int`) against real PostgreSQL/PostGIS, RabbitMQ, and Valkey containers via Testcontainers, including SQL-vs-TypeScript differential tests and Quint trace replays.
 - **Static and structural gates:** Oxfmt, type-aware Oxlint (including React hooks and accessibility rules for `app/ui`), `tsc` 7.0.2 on both root and UI configs, ast-grep architectural rules with failing canaries, gitleaks secret scanning, workflow linting (`actionlint` and `zizmor`), and Terraform validation tests.
-- **Benchmark:** Method and local 20,000-resident results are documented in [docs/benchmark.md](benchmark.md). Every benchmark number is from a local run; no cloud benchmark run has been made. The AWS Terraform is checked by `terraform validate` and mocked `terraform test` only and has never been applied.
+- **Benchmark:** The [benchmark report](benchmark.md) covers the local 20,000-resident run. There are no cloud measurements. The AWS Terraform is checked by `terraform validate` and mocked `terraform test` only and has never been applied.
 
 ## Claims and evidence
 
@@ -51,16 +53,17 @@ All 10 scenarios passed in one local run of the release steps (the same commands
 
 ## Reproduce a result
 
-Docker is required for integration tests and proof scenarios.
+Use Node.js 26.15.0, Vite+ and Docker with Compose. The pinned verification binaries target Linux x86-64. The browser test requires Chromium.
 
 ```sh
 vp install
 vp run verify
 vp run test:int
+vp exec playwright install --with-deps chromium
 vp run proof --all --seed 1
 ```
 
-To replay one scenario with a specific seed from a `summary.json`:
+The runner writes `proof/out/<commit>/<scenario>/<seed>/summary.json` next to the scenario artifacts. To replay the crash scenario with the seed from the table, run this command.
 
 ```sh
 vp run proof crash-worker --seed 1765400001

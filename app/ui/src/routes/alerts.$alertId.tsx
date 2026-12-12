@@ -53,6 +53,16 @@ function AlertPage() {
       if (parsed.success) setProgress(parsed.data);
     });
     es.addEventListener("open", () => setStreamError(undefined));
+    es.addEventListener("error", () => {
+      if (closed) return;
+      setStreamError(
+        (existing) =>
+          existing ??
+          (es.readyState === EventSource.CONNECTING
+            ? "Live updates paused. Reconnecting…"
+            : "Live updates stopped. Reload the page to reconnect."),
+      );
+    });
     return () => {
       closed = true;
       es.close();

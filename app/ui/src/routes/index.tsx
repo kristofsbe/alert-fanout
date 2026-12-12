@@ -115,8 +115,8 @@ function NewAlert() {
       <section aria-labelledby={ids.area}>
         <h2 id={ids.area}>Affected area</h2>
         <p className="hint">
-          Draw one or more parcels on the map. Every resident registered inside the selected area,
-          border included, receives the alert.
+          Draw the affected area on the map. Residents on the boundary are included. Each resident
+          is contacted only through the channels they selected.
         </p>
         <ClientParcelEditor
           value={parcels}

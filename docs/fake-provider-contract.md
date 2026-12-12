@@ -1,22 +1,22 @@
 # Fake-provider contract
 
-The fake providers stand in for an SMS, an email and a push provider. One process per channel. The proof scenarios use their ledger as the independent oracle: what the provider accepted is counted there, not in the alert-fanout database. Schemas: `contracts/fake-provider.ts`.
+The demo runs one simulated provider per channel. Each keeps its own log of attempts, acceptances and outcomes. Tests compare these logs with the application database to catch missing or duplicate sends. The [request and response schemas](../contracts/fake-provider.ts) define the HTTP contract.
 
 ## Modes
 
 |                             | keyed                                                                                      | unkeyed                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
 | `Idempotency-Key` header    | required, deduplicated                                                                     | required, recorded, not deduplicated                                              |
-| Same key sent twice         | one acceptance; the retry gets `200 { replayed: true }` with the first `providerMessageId` | two acceptances (two messages reach the resident)                                 |
+| Same key sent twice         | one acceptance; the retry gets `200 { replayed: true }` with the first `providerMessageId` | two acceptances, each with its own outcome                                        |
 | Same key, different payload | `409 key_conflict`, nothing accepted                                                       | accepted again                                                                    |
 | Claim this mode supports    | at most one acceptance per key, even with blind retries                                    | at most one acceptance per key only if the sender never retries an uncertain send |
 
-Keyed mode stores key and acceptance in one step (one map write in a single-threaded process), so a concurrent retry of the same key either sees the first acceptance or is the first acceptance.
+In keyed mode, a single map write records the key and its acceptance. Concurrent retries see the first acceptance. The map is in memory. Restarting a simulated provider clears its history, so tests keep providers running through worker crashes.
 
 The mode is live: `POST /v1/_control` can change it. A sender never trusts its own configuration alone:
 
 - `GET /v1/health` returns `ProviderHealth` `{ status: "ok", channel, mode }` with the live values. A channel worker reads it at startup and refuses to start (exit 1) if the channel or the mode is not its `CHANNEL` and `PROVIDER_MODE`.
-- Every send carries `Expected-Provider-Mode: keyed|unkeyed`, the mode the sender relies on. A missing or different value gets `412 mode_mismatch` before the key, the body or the quota are looked at: nothing is accepted. The worker records the delivery as not sent (`queued(n + 1)`) and stops (exit 1): it is a configuration error for the channel, not a property of the delivery.
+- Every send carries `Expected-Provider-Mode: keyed|unkeyed`, the mode the sender relies on. A missing or different value gets `412 mode_mismatch` before the key, the body or the quota are looked at: nothing is accepted. The worker records the refusal and stops with exit code 1. If attempts remain, the delivery goes back to `queued` for a correctly configured worker.
 
 ## Send: `POST /v1/messages`
 
@@ -34,9 +34,9 @@ Request: `Idempotency-Key: <64 hex>` and `Expected-Provider-Mode: <mode>` header
 | `500 { error: "internal", attemptSeq }`                     | **ambiguous**: accepted, then failed                          | acceptance + attempt `accepted_then_failed` |
 | no response before the client timeout                       | **ambiguous**: accepted, response held                        | acceptance + attempt `accepted_then_hung`   |
 
-What proves what:
+### How workers interpret a response
 
-- Only a 2xx with a `SendMessageAccepted` body proves acceptance.
+- A 2xx response with a valid `SendMessageAccepted` body confirms acceptance. A correlated receipt can also establish acceptance independently of the HTTP response.
 - Only these exact pairs prove that **this attempt** added no acceptance: `400` + `invalid_request`, `412` + `mode_mismatch`, `429` + `rate_limited`, `503` + `unavailable`, each with a body that parses as `SendMessageError` (it carries the ledger's `attemptSeq`). They say nothing about earlier attempts of the same key.
 - Everything else is uncertain: `409 key_conflict` (the key already has an acceptance), `500`, any other status, any body that does not parse (for example a load balancer's error page), a reset connection or a timeout.
 

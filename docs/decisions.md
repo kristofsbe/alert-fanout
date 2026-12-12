@@ -1,6 +1,6 @@
 # Decisions
 
-Short records: decisions (ADRs), spike results, deviations from the plan, and rejected agent changes.
+The main design decisions cover delivery guarantees, queues, provider quotas and address selection. The implementation notes record which alternatives were tried and what the tests caught.
 
 ## D1 · Toolchain entry point (2026-12-11)
 
@@ -33,7 +33,7 @@ Short records: decisions (ADRs), spike results, deviations from the plan, and re
 
 ## D5 · Local images (2026-12-11)
 
-- `postgis/postgis:18-3.6` ships PostgreSQL 18.6 and PostGIS 3.6.4; the plan named 18.7 and 3.6.3 (what RDS ships). The patch-level difference is accepted for local runs and CI; the AWS recording uses RDS's versions. Images are pinned by digest in `compose.yaml`.
+- `postgis/postgis:18-3.6` ships PostgreSQL 18.6 and PostGIS 3.6.4; the plan named 18.7 and 3.6.3 (what RDS ships). The patch-level difference is accepted for local runs and CI; the proposed AWS benchmark would use the RDS versions. Images are pinned by digest in `compose.yaml`.
 - RabbitMQ 4.3.8 (management image), Valkey 9.1.5.
 - No fixed host ports: every service publishes an ephemeral port; the proof runner looks them up per Compose project.
 
@@ -50,18 +50,18 @@ Short records: decisions (ADRs), spike results, deviations from the plan, and re
 ## ADR 1 · "At most one acceptance per key", not exactly-once (2026-12-11)
 
 - A sender cannot know whether a provider accepted a message when the response is lost (timeout, reset, 500 after acceptance). Exactly-once delivery to a phone is therefore not something this system can promise.
-- What it can promise is stated per provider mode: with a provider that deduplicates an idempotency key, at most one acceptance per delivery key; without one, never a blind resend after an uncertain send, and every such send stays visible as `unknown` until a receipt resolves it.
+- What it can promise is stated per provider mode: with a provider that deduplicates an idempotency key, at most one acceptance per delivery key; without one, never a blind resend after an uncertain send, and every such send stays visible as `unknown` until a receipt or late confirmation resolves it.
 - Proof: the Quint model (`spec/`), failpoint kill tests and the fake provider's ledger as oracle.
 
 ## ADR 2 · Keyed and unkeyed providers (2026-12-11)
 
 - Many SMS and email APIs accept a client reference but do not deduplicate on it. Treating every provider as keyed would make the claim false for the common case.
-- The mode is per provider and decides the reaction to an uncertain send: keyed retries with the same key; unkeyed stops at `unknown`. The trade-off is explicit: unkeyed mode can leave some residents unconfirmed rather than risk a duplicate.
+- An uncertain send can be retried with the same key if the provider deduplicates it. Otherwise it stops at `unknown`. The trade-off is explicit: unkeyed mode can leave some residents unconfirmed rather than risk a duplicate.
 
 ## ADR 3 · RabbitMQ, not SQS (2026-12-11)
 
 - Quorum queues with publisher confirms, `mandatory` returns, delivery limits and dead-lettering give the outbox a clear "published" point and make redelivery behaviour testable locally with the same broker.
-- Amazon MQ runs RabbitMQ 4.3, so local, CI and the AWS recording use the same broker semantics; the code also runs on-premises.
+- The untested Amazon MQ configuration targets the same RabbitMQ 4.3 series as local runs and CI.
 - SQS would remove the broker to operate, but its visibility timeout and at-least-once semantics would need the same per-delivery state anyway, and it cannot run locally without an emulator.
 
 ## ADR 4 · Valkey for the shared provider quota (2026-12-11)
@@ -77,17 +77,16 @@ Short records: decisions (ADRs), spike results, deviations from the plan, and re
 ## ADR 6 · Address-based targeting, not cell broadcast (2026-12-11)
 
 - Public warning systems often use cell broadcast, which reaches every phone in a cell without knowing who it is. This project models the other part: messages to people registered at an address inside the area, on their chosen channels, with per-person delivery status.
-- Consequence: the system knows who was not reached and can list them; it does not reach visitors who are not registered.
+- Operators can list failed and unresolved deliveries by registered address. A visitor with no registered address in the selected area falls outside this model.
 
-## Review round · step 0 (Sol 6.2, 2026-12-11)
+## Initial review (2026-12-11)
 
 Adopted: gate paths cover the gate implementation; proof selection uses both sides of renames and fails on deleted scenarios; the runner fails closed; exact status and body pairs for "no new acceptance"; stricter oracle; receipt schema ties status to sequence; rule 001 is an allowlist; `contracts/` type-checked; cleanup errors fail the run; chaos bounds validated; spike asserts the 202 body.
 Parked:
 
-- gate-change label carries forward on later pushes: the orchestrator reviews gate-change PRs after merge.
+- The `gate-change` label carries forward on later pushes. Changes to CI and verification scripts need a review of the final diff.
 - The gitleaks path allowlist also applies to the history scan: those paths are gitignored and push protection is on.
 - The PR files API caps at 3,000 files: no PR here comes near it.
-- README link to the corrections ledger: part of the README checklist at the end of the lane.
 
 ## D8 · Fake provider: choices the contract leaves open (2026-12-11)
 
@@ -133,7 +132,7 @@ Parked:
 - The `alert-send` proof checks that every span of the alert shares one trace id, covers every service, and has its parent in the trace; it writes `trace.json` to the proof pack.
 - Not traced: receipts and the reaper. A batch redriven from a DLQ loses its headers and starts outside the trace.
 
-## Review round · end of lane (Sol, 2026-12-11)
+## Release review (2026-12-11)
 
 - Release: the build job runs with `contents: read` and refuses a tag whose commit is not on `main`; only the publish job gets `contents: write`. A tag ruleset blocks updating or deleting `v*` tags.
 - Proof pack: `scripts/proof-pack.ts` packs one proof run (one `runId`) that covers every scenario in `proof/scenarios/`, at HEAD from a clean worktree, with each scenario's required artifacts and the unit, integration and Quint reports. Output from other runs of the same commit stays out of the zip.
@@ -145,7 +144,7 @@ Parked:
 
 - Dead letters: RabbitMQ 4.3 quorum queues do not count `basic.nack(requeue=true)` in `x-delivery-count`; `basic.reject(requeue=true)` and a dead connection do (checked in `broker.int.test.ts`). The consumer classifies handler errors (`core/failure.ts`). A transient error (connection, timeout, Postgres class 08, 57P01-57P03, 53300, 40001, 40P01, Valkey socket) holds the message un-acked and retries the handler in-process with capped exponential backoff (250 ms to 15 s). After a hold budget (5 min, under the 30 min consumer timeout) or on close it goes back with `basic.nack`, so an outage spends no deliveries. Other errors keep the delivery limit and the DLQ. An unknown error counts as permanent, so a poison message is still dead-lettered; one that only ever fails with a transient-looking error is retried at the backoff cap indefinitely (accepted). Redrive: `node app/redrive/main.ts <queue|all>` republishes with a confirm, then acks on the DLQ; duplicates are harmless because handlers are idempotent per delivery.
 
-- Local showcase: `vp run demo` starts the whole system on one machine with synthetic residents and runs until Ctrl-C (`app/demo/`). The API gains `GET /residents?bbox` (at most 5,000 residents, lowest ids first, `truncated` when more lie inside) and `GET /alerts/:id` (the stored area) for a second map of resident dots next to the parcel editor, built with the editor's exported `useMapLibre`. The basemap is OpenFreeMap's keyless positron style in the demo; tests, proofs and CI use the editor's offline blank style. `vp run demo:record` writes `docs/media/demo.gif` and `demo.mp4`.
+- Local showcase: `vp run demo` starts the whole system on one machine with synthetic residents and runs until Ctrl-C (`app/demo/`). The API gains `GET /residents?bbox` (at most 5,000 residents, lowest ids first, `truncated` when more lie inside) and `GET /alerts/:id` (the stored area) for a second map of resident dots next to the parcel editor, built with the editor's exported `useMapLibre`. The basemap is OpenFreeMap's keyless positron style in the demo; tests, proofs and CI use the editor's offline blank style. The raw recorder `vp run demo:record` overwrites the edited walkthrough in `docs/media/demo.gif` and `docs/media/demo.mp4`.
 
 ### Parked review findings
 

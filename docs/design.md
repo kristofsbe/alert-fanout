@@ -1,6 +1,8 @@
-# Design: delivery protocol
+# Delivery protocol
 
-The rules every component follows. The Quint model (`spec/delivery.qnt`) and the SQL functions implement these; `core/` holds the pure version used by property tests.
+A provider can accept an SMS and later report a delivery failure. The system needs to preserve both facts. The attempt records whether the provider took responsibility for the message. The outcome records what happened afterwards.
+
+The [Quint model](../spec/delivery.qnt) simulates the protocol. Tests compare the [TypeScript rules](../core/attempt.ts) with the [PostgreSQL transitions](../adapters/db/migrations/0003_attempts_receipts.sql).
 
 ## Identifiers
 
@@ -14,7 +16,7 @@ The rules every component follows. The Quint model (`spec/delivery.qnt`) and the
 
 ## Two states per delivery
 
-`attempt` is written only by `record_attempt`, `outcome` only by `apply_receipt`. The app role has no `UPDATE` on these columns.
+The database controls both states. A worker records its attempt through `record_attempt`. A receipt can also resolve an uncertain attempt. Only `apply_receipt` sets the outcome. The app role has no `UPDATE` on these columns.
 
 ### Attempt
 
@@ -37,34 +39,36 @@ Ordered by `(attempt_no, rank)`; every write moves forward in that order.
 - `uncertain` is a per-delivery flag, set on any ambiguous result or reaped lease. It never resets. `failed` is only reported when no attempt can have been accepted.
 - A write for an older `attempt_no` than the current one is rejected and logged (the stale worker lost its lease).
 - When an outcome already exists, any worker result or reaped lease for the current `sending` attempt ends `accepted` (the receipt proves acceptance): no retry, no `unknown`, no `failed`.
-- `accepted`, `failed` are terminal. `unknown` is terminal unless a receipt arrives; it stays visible.
-- A poison delivery (it keeps crashing the worker) is bounded by `attempt_no`: past the limit it becomes `failed` (or `unknown` if `uncertain`), so its batch still completes.
+- `accepted`, `failed` are terminal. `unknown` stays visible until a receipt or a late acceptance resolves it.
+- The attempt limit bounds retries of a delivery. A batch that repeatedly crashes the consumer can hit RabbitMQ’s separate delivery limit first and require redrive.
 
 ### Outcome
 
-From receipts only. `null` → `sent` → `delivered | failed`.
+A receipt can change the outcome from `null` to `sent`, then to `delivered` or `failed`. A terminal receipt can also arrive first and skip `sent`.
 
-- A `receiptId` already applied is ignored.
+- Repeated receipt IDs for the same channel are ignored.
 - A lower `sequence` after a higher one is ignored (stale).
 - The first terminal outcome wins; a later contradictory terminal receipt is logged, not applied.
 - A receipt may arrive before the worker records `accepted`. It is applied to the outcome; the attempt follows the rules above.
 - A receipt for an `unknown` attempt also moves the attempt to `accepted`.
 
-## Flow
+## How one alert moves through the system
 
-1. `POST /alerts`: one transaction inserts the alert (frozen area, content, channels) and its fan-out job; returns 202.
-2. Fan-out worker: claims the job with a lease; in chunks by resident id, `INSERT … SELECT … ST_Covers` into `deliveries` and the batch rows (outbox, 200–500 deliveries per batch and channel) in one transaction with the job's cursor.
-3. Dispatcher: claims unpublished batches with a lease (`FOR UPDATE SKIP LOCKED`), publishes to the channel's quorum queue with `mandatory`, waits for the confirm, and marks the batch published only after a confirm without a return. Failpoint `after_broker_confirm` sits between confirm and that update: a crash there republishes the batch, which is harmless.
-4. Channel worker: for each delivery in the batch that is `queued`, claim it, take a token from the provider's Valkey bucket (rate-limit waits happen here, not via nack), call the provider with the key, record the result. Failpoint `after_provider_accept` sits between the provider's 2xx and `record_attempt`. Ack the message only after every delivery this worker claimed from it has a durable state other than `sending` (accepted, failed, unknown, or a recorded retry it then finished). Deliveries it could not claim (another worker holds them) are left to that worker or the reaper.
-5. Receipts: the fake provider posts to `POST /receipts/:channel`; the API validates, publishes to the `receipts` queue (confirmed) and returns 202; the receipt consumer calls `apply_receipt`.
-6. Reaper: periodically applies the lease-expiry rows of the attempt table.
-7. Progress: counters sharded per (alert, channel, shard) are updated inside `record_attempt` and `apply_receipt`; the API sums them and streams them over SSE.
+![Outbound batches and the return path for delivery receipts](media/architecture.svg)
+
+1. **API.** `POST /alerts` commits the area, message, channel settings and background job together. The API returns `202` once they are durable.
+2. **Fan-out.** A worker leases the job. The [chunk query](../adapters/db/migrations/0004_fanout_outbox.sql) selects residents by ID, creates their eligible deliveries and batches, then advances the cursor in the same transaction. Batch size is configurable per run.
+3. **Dispatch.** A dispatcher leases unpublished batches with `FOR UPDATE SKIP LOCKED`. It publishes each batch to a RabbitMQ quorum queue with `mandatory` routing. It marks the batch published only after a confirmation with no return. A crash at `after_broker_confirm` causes the batch to be published again.
+4. **Send.** For each queued delivery, a worker takes a token from the channel’s Valkey bucket, then [claims the delivery](../adapters/db/migrations/0005_claim_for_send.sql). Waiting for quota costs no lease time. It sends with the delivery key and records the result. The test hook `after_provider_accept` kills the worker between a successful provider response and the database write. The consumer acknowledges a batch once its own deliveries have settled. Other workers or the lease reaper handle outstanding claims.
+5. **Receipts.** The API validates `POST /receipts/:channel` and publishes to the receipts queue. After confirmation it returns `202`. A consumer calls `apply_receipt`. The [receipt lookup](../adapters/db/migrations/0006_accepted_pmid_from_receipt.sql) preserves the provider’s message ID even if the receipt arrived before the worker timed out.
+6. **Recovery.** The reaper checks expired leases and applies the same rules as an ambiguous send, as shown in the attempt table.
+7. **Progress.** Each transition updates counters in the same transaction. Counters are split across eight rows per alert and channel to limit write contention. The API sums them and streams changes to the operator through server-sent events.
 
 ## Failures and dead letters
 
 Every work queue (`deliveries.<channel>`, `receipts`) is a quorum queue with a delivery limit (`DEFAULT_DELIVERY_LIMIT`, 10) and its own `<queue>.dlq` (`adapters/broker/topology.ts`). The consumer helper (`adapters/broker/consumer.ts`) splits handler failures in two (`core/failure.ts`):
 
-- **Transient**: a dependency is unreachable or restarting (connection refused or reset, timeouts, Postgres connection errors, SQLSTATE class 08, 57P01-57P03, 53300, serialization and deadlock failures, Valkey socket errors). The message stays un-acked and the handler runs again after a capped exponential backoff (default 250 ms to 15 s). After the hold budget (default 5 min, well under the broker's 30 min consumer timeout) or on shutdown, the message goes back with `basic.nack(requeue=true)`, which RabbitMQ 4.3 does not count as a delivery. An outage of any length therefore dead-letters nothing. Held messages fill the prefetch, so the rest of the queue waits untouched until the dependency is back.
+- **Transient**: a dependency is unreachable or restarting (connection refused or reset, timeouts, Postgres connection errors, SQLSTATE class 08, 57P01-57P03, 53300, serialization and deadlock failures, Valkey socket errors). The message stays un-acked and the handler runs again after a capped exponential backoff (default 250 ms to 15 s). After the hold budget (default 5 min, well under the broker's 30 min consumer timeout) or on shutdown, the message goes back with `basic.nack(requeue=true)`, which RabbitMQ 4.3 does not count as a delivery. This retry path does not consume the delivery limit. A worker crash still counts against it. Held messages fill the prefetch, so the rest of the queue waits untouched until the dependency is back.
 - **Permanent**: anything else (a bug, a mode mismatch). Requeued with `basic.reject`, which counts, and dead-lettered on the last allowed delivery. A crash mid-handler also counts. The batch handler reports its failed deliveries as one `AggregateError`: transient only if all of them are.
 
 The dispatcher, fan-out and reaper do not consume from a queue. They catch errors, wait and poll again, and a lost lease hands their work to the next poll.
@@ -73,12 +77,12 @@ The dispatcher, fan-out and reaper do not consume from a queue. They catch error
 
 `node app/redrive/main.ts <queue>... [--limit N]` (`<queue>`: `deliveries.sms`, `deliveries.email`, `deliveries.push`, `receipts`, or `all`; env `RABBITMQ_*` or `AMQP_URL`) moves the messages in `<queue>.dlq` back to `<queue>`. In the stack it runs as a one-off task, like the migration.
 
-- When: a DLQ is not empty. Its deliveries stay `queued` (or a receipt is not applied) until the message is processed. Find the cause in the consumer logs (`verdict: "dead_letter"`) and fix it first (deploy the fix, correct `channel_settings` or `PROVIDER_MODE`); otherwise the messages go back to the DLQ after the delivery limit.
+- When: a DLQ is not empty. Outstanding deliveries can stay `queued` or a receipt can remain unapplied until the message is processed. Find the cause in the consumer logs (`verdict: "dead_letter"`) and fix it first (deploy the fix, correct `channel_settings` or `PROVIDER_MODE`); otherwise the messages go back to the DLQ after the delivery limit.
 - How: each message is published again to its queue (confirmed) and only then acked on the DLQ. At most the DLQ depth seen at the start is moved, so a message that fails again is not looped. A body that does not parse stays in the DLQ. The tool logs `moved` and `kept` per queue.
 - Why it is safe: a crash between the publish and the ack leaves the message in both queues, and running the tool twice does the same. Both are harmless because the handlers are idempotent per delivery. The batch handler sends only deliveries it can claim from `queued` with a compare-and-set, so a delivery already `accepted`, `failed`, `unknown` or held by another worker is not sent again. A retry after an ambiguous result uses the same delivery key, so in keyed mode the provider deduplicates it, and in unkeyed mode the delivery is `unknown` and never claimed again. `apply_receipt` ignores a receipt id it has already applied.
 
-## Claim and limits
+## Scope of the guarantee
 
-- Keyed mode: at most one provider acceptance per delivery key, with crashes at either failpoint, redelivery, and duplicate or reordered receipts.
-- Unkeyed mode: no automatic resend after an ambiguous result. Each such delivery stays `unknown` until a receipt resolves it; the count of unresolved ones is reported with its denominator.
-- Not claimed: exactly-once delivery to a resident's phone; anything about provider behaviour beyond the contract in `docs/fake-provider-contract.md`.
+- A keyed provider accepts each delivery key at most once while it retains the key. A restart of the simulated provider clears that history. The crash tests restart workers and dispatchers while keeping the providers running.
+- An unkeyed provider may accept repeats. An ambiguous send stays `unknown` until a matching receipt or late acceptance resolves it. The system never resends it automatically.
+- Two independent submissions create two alerts with distinct delivery keys. The [provider contract](fake-provider-contract.md) cannot guarantee delivery to a handset.
